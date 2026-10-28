@@ -27,6 +27,8 @@ export interface LocalOAuthStore {
 export interface LocalFixtureOwner {
   readonly namespaceId: string;
   assertNamespace(namespaceId: string): void;
+  claimBoundary(boundary: object, store: LocalOAuthStore): void;
+  assertBoundary(boundary: object): void;
   uncertain(): void;
   close(): void;
 }
@@ -162,7 +164,7 @@ export class LocalOAuthBoundary {
     if (this.store || this.attaching || this.queued || !this.writeAuthorityAvailable()) throw new LocalFixtureUnavailable("fixture_store_already_attached");
     this.attaching = true;
     try {
-      owner.assertNamespace(store.namespaceId);
+      owner.claimBoundary(this, store);
       this.owner = owner;
       this.reserveStorageCall();
       const listing = this.observeIo(Promise.resolve().then(() => store.list({ limit: 1 })))
@@ -192,7 +194,7 @@ export class LocalOAuthBoundary {
   }
   operationAuthorityAvailable(): boolean {
     if (!this.leaseAvailable()) return false;
-    try { this.owner?.assertNamespace(this.store?.namespaceId ?? this.owner.namespaceId); }
+    try { this.owner?.assertBoundary(this); }
     catch { this.uncertain(); return false; }
     return true;
   }

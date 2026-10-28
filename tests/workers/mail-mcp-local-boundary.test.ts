@@ -12,7 +12,8 @@ async function attach(boundary: LocalOAuthBoundary, raw: MemoryKV) {
   const directory = mkdtempSync(join(process.env.MAILDESK_FIXTURE_TEST_ROOT ?? tmpdir(), "maildesk-store-")); chmodSync(directory, 0o700);
   const owner = reserveDisposableOAuthOwner(directory, { runId: crypto.randomUUID(), namespaceId: raw.namespaceId,
     sourceHead: "0".repeat(40), artifactSha256: "0".repeat(64) });
-  owner.openNamespace(); await boundary.attachEmptyStore(raw as unknown as LocalOAuthStore, owner); return owner;
+  owner.openNamespace(); owner.registerMemoryStore(raw as unknown as LocalOAuthStore);
+  await boundary.attachEmptyStore(raw as unknown as LocalOAuthStore, owner); return owner;
 }
 async function local() {
   const boundary = new LocalOAuthBoundary({ endsAt: Date.now() + 60_000 });
@@ -314,11 +315,52 @@ test("the fixture refuses a used directory before an optional backend can reopen
   const boundary = new LocalOAuthBoundary({ endsAt: Date.now() + 60_000 }); const f = await fixture({ boundary, skipRegistration: true });
   expect(f.kv.rows.size).toBe(0); boundary.uncertain(); await boundary.close(); f.db.close();
   let opened = false;
-  await expect(fixture({ directory: f.owner.directory, skipRegistration: true,
+  await expect(fixture({ directory: f.owner.directory, skipRegistration: true, boundary: new LocalOAuthBoundary({ endsAt: Date.now() + 60_000 }),
     ownerIdentity: { runId: crypto.randomUUID(), sourceHead: "0".repeat(40), artifactSha256: "0".repeat(64) },
     createBackend: async () => { opened = true; throw new Error("must_not_open_state"); },
   })).rejects.toThrow("EEXIST");
   expect(opened).toBe(false); expect(f.kv.rows.size).toBe(0);
+});
+
+test("an optional backend cannot omit admission for fetch or administration", async () => {
+  let opened = false;
+  await expect(fixture({ skipRegistration: true,
+    ownerIdentity: { runId: crypto.randomUUID(), sourceHead: "0".repeat(40), artifactSha256: "0".repeat(64) },
+    createBackend: async () => { opened = true; throw new Error("must_not_open"); },
+  })).rejects.toThrow("native_fixture_boundary_required");
+  expect(opened).toBe(false);
+});
+
+test("legacy memory mode is explicit and cannot be combined with a native backend", async () => {
+  await expect(fixture()).rejects.toThrow("fixture_boundary_required");
+  const f = await fixture({ legacyInMemory: true });
+  expect(f.qualification).toBe("LEGACY_IN_MEMORY_ONLY"); f.db.close();
+  let opened = false;
+  await expect(fixture({ legacyInMemory: true, boundary: new LocalOAuthBoundary({ endsAt: Date.now() + 60_000 }),
+    ownerIdentity: { runId: crypto.randomUUID(), sourceHead: "0".repeat(40), artifactSha256: "0".repeat(64) },
+    createBackend: async () => { opened = true; throw new Error("must_not_open"); },
+  })).rejects.toThrow("legacy_fixture_memory_only");
+  expect(opened).toBe(false);
+});
+
+test("one owner and store cannot admit two independent boundary queues", async () => {
+  const first = new LocalOAuthBoundary({ endsAt: Date.now() + 60_000 }), second = new LocalOAuthBoundary({ endsAt: Date.now() + 60_000 });
+  const f = await fixture({ boundary: first, skipRegistration: true });
+  try {
+    await expect(second.attachEmptyStore(f.kv as unknown as LocalOAuthStore, f.owner)).rejects.toThrow("namespace_already_claimed");
+    expect(first.snapshot().state).toBe("ready");
+    first.openRegistration(Date.now() + 30_000); expect((await f.register()).response.status).toBe(201);
+    expect((await second.dispatch(new Request(origin + "/oauth/register"), async () => new Response("forbidden"))).status).toBe(503);
+  } finally { await first.close(); await second.close(); f.db.close(); }
+});
+
+test("a backend cannot prove custody with a copied namespace ID", async () => {
+  const boundary = new LocalOAuthBoundary({ endsAt: Date.now() + 60_000 });
+  await expect(fixture({ boundary, skipRegistration: true,
+    ownerIdentity: { runId: crypto.randomUUID(), sourceHead: "0".repeat(40), artifactSha256: "0".repeat(64) },
+    createBackend: async (_fixture, _env, _jwk, owner) => ({ kv: new MemoryKV(owner.namespaceId),
+      fetch: async () => new Response("must_not_dispatch"), admin: async () => { throw new Error("must_not_administer"); } }),
+  })).rejects.toThrow("fixture_store_custody_unproven");
 });
 
 test("the actual fixture administration path cannot perform unbounded storage reads", async () => {

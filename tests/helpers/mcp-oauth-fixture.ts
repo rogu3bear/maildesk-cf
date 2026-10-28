@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { reserveDisposableOAuthOwner, type DisposableOAuthIdentity, type DisposableOAuthOwner } from "./disposable-oauth-owner";
+import { reserveDisposableOAuthOwner, type DisposableOAuthIdentity, type NativeOAuthOwner } from "./disposable-oauth-owner";
 
 // Bun fixture only; compiled-artifact tests separately use the native class.
 mock.module("cloudflare:workers", () => ({ WorkerEntrypoint: class {} }));
@@ -44,15 +44,19 @@ export interface OAuthFixtureBackend {
   admin<T>(operation: (api: OAuthHelpers) => Promise<T>, storage: KVNamespace): Promise<T>;
 }
 export interface OAuthFixtureOptions {
+  legacyInMemory?: boolean;
   boundary?: LocalOAuthBoundary;
   skipRegistration?: boolean;
   directory?: string;
   ownerIdentity?: DisposableOAuthIdentity;
-  createBackend?: (fixture: Awaited<ReturnType<typeof relayRuntime>>, env: Record<string, any>, publicJwk: Record<string, any>, owner: DisposableOAuthOwner) => Promise<OAuthFixtureBackend>;
+  createBackend?: (fixture: Awaited<ReturnType<typeof relayRuntime>>, env: Record<string, any>, publicJwk: Record<string, any>, owner: NativeOAuthOwner) => Promise<OAuthFixtureBackend>;
 }
 
 export async function fixture(options: OAuthFixtureOptions = {}) {
+  if (options.createBackend && !options.boundary) throw new Error("native_fixture_boundary_required");
   if (options.createBackend && !options.ownerIdentity) throw new Error("native_fixture_identity_required");
+  if (options.legacyInMemory && (options.createBackend || options.boundary)) throw new Error("legacy_fixture_memory_only");
+  if (!options.boundary && !options.legacyInMemory) throw new Error("fixture_boundary_required");
   const directory = options.directory ?? mkdtempSync(join(process.env.MAILDESK_FIXTURE_TEST_ROOT ?? tmpdir(), "maildesk-oauth-"));
   if (!options.directory) chmodSync(directory, 0o700);
   const identity = options.ownerIdentity ?? { runId: crypto.randomUUID(),
@@ -76,9 +80,10 @@ export async function fixture(options: OAuthFixtureOptions = {}) {
     MAILDESK_MCP_REDIRECT_URIS_JSON: JSON.stringify([callback]),
     MAILDESK_MCP_BINDINGS_JSON: JSON.stringify([{ subject, client_id: "pending-admin-binding", operator: "operator@example.com" }]) };
   let offset = 0;
-  const backend = await options.createBackend?.(f, env, jwk, owner);
+  const backend = await options.createBackend?.(f, env, jwk, owner.nativeBackend());
   if (backend) { kv = backend.kv; env.OAUTH_KV = kv as unknown as KVNamespace; }
-  owner.assertNamespace(kv.namespaceId);
+  else owner.registerMemoryStore(kv);
+  owner.assertBoundStore(kv);
   if (options.boundary) await options.boundary.attachEmptyStore(kv, owner);
   const worker = backend ? undefined : createCloudflareOAuth({ resolveAccessKey, now: () => Date.now() + offset });
   const context = { waitUntil() {}, passThroughOnException() {}, props: {} } as unknown as ExecutionContext;
@@ -149,7 +154,8 @@ export async function fixture(options: OAuthFixtureOptions = {}) {
     const invoke = (storage: KVNamespace) => backend ? backend.admin(operation, storage) : operation(server.getOAuthApi({ ...env, OAUTH_KV: storage }));
     return options.boundary ? options.boundary.run(context => invoke(context.store(kv) as unknown as KVNamespace)) : invoke(kv as unknown as KVNamespace);
   };
-  return { ...f, env, kv, owner, subject, fetch, login, register, bind, bootstrap, consent, approve, exchange, grant, connect, admin,
+  return { ...f, env, kv, owner, qualification: options.legacyInMemory ? "LEGACY_IN_MEMORY_ONLY" as const : "LOCAL_BOUNDARY" as const,
+    subject, fetch, login, register, bind, bootstrap, consent, approve, exchange, grant, connect, admin,
     get clientId() { return clientId; }, setOffset: (value: number) => { offset = value; } };
   } catch (error) { owner.uncertain(); f.db.close(); throw error; }
 }

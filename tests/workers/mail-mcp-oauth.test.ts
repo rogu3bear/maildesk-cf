@@ -4,7 +4,7 @@ import { hashIdentity } from "../../workers/mail-mcp/src/consent";
 import { fixture, origin, resource, loginIssuer, callback, scopes } from "../helpers/mcp-oauth-fixture";
 
 test("profile remains disabled/incomplete without explicit configuration and rejects invalid login", async () => {
-  const f = await fixture();
+  const f = await fixture({ legacyInMemory: true });
   try {
     const before = f.kv.writes;
     f.env.MAILDESK_MCP_MODE = "disabled"; expect((await f.fetch("/mcp")).status).toBe(404);
@@ -18,7 +18,7 @@ test("profile remains disabled/incomplete without explicit configuration and rej
 });
 
 test("real SDK OAuth discovery/registration/PKCE and token exchange complete before tool access", async () => {
-  const f = await fixture(); let client: Client | undefined;
+  const f = await fixture({ legacyInMemory: true }); let client: Client | undefined;
   try {
     let info: StoredOAuthClientInformation | undefined, tokens: StoredOAuthTokens | undefined, verifier = "", redirect: URL | undefined;
     let discovery: OAuthDiscoveryState | undefined;
@@ -52,7 +52,7 @@ test("real SDK OAuth discovery/registration/PKCE and token exchange complete bef
 });
 
 test("Deny returns the client error without issuing a grant", async () => {
-  const f = await fixture();
+  const f = await fixture({ legacyInMemory: true });
   try {
     const page = await f.consent();
     const denied = await f.fetch("/authorize", { method: "POST", headers: { origin, cookie: page.cookie,
@@ -65,7 +65,7 @@ test("Deny returns the client error without issuing a grant", async () => {
 });
 
 test("empty explicit bindings allow client bootstrap but never grant consent or tools", async () => {
-  const f = await fixture();
+  const f = await fixture({ legacyInMemory: true });
   try {
     f.env.MAILDESK_MCP_BINDINGS_JSON = "[]";
     expect((await f.fetch("/.well-known/oauth-authorization-server")).status).toBe(200);
@@ -76,7 +76,7 @@ test("empty explicit bindings allow client bootstrap but never grant consent or 
 });
 
 test("one MCP deadline includes the body and grant-validation read", async () => {
-  const f = await fixture(); let release!: () => void, finished!: () => void;
+  const f = await fixture({ legacyInMemory: true }); let release!: () => void, finished!: () => void;
   let readStarted = false;
   const held = new Promise<void>(resolve => { release = resolve; });
   const completedRead = new Promise<void>(resolve => { finished = resolve; });
@@ -96,7 +96,7 @@ test("one MCP deadline includes the body and grant-validation read", async () =>
 }, 15_000);
 
 for (const modern of [false, true]) test(`actual library OAuth code/PKCE/consent grant reaches the two real SDK tools (${modern ? "auto" : "legacy"})`, async () => {
-  const f = await fixture(); let client: Client | undefined;
+  const f = await fixture({ legacyInMemory: true }); let client: Client | undefined;
   try {
     const before = f.db.serialize(); f.d1.before = sql => { if (!/^SELECT\b/.test(sql)) throw Error("Maildesk data write"); };
     const metadata = await (await f.fetch("/.well-known/oauth-authorization-server")).json() as any;
@@ -113,7 +113,7 @@ for (const modern of [false, true]) test(`actual library OAuth code/PKCE/consent
 });
 
 test("browser identity, unbound client and unapproved redirect never authorize MCP", async () => {
-  const f = await fixture();
+  const f = await fixture({ legacyInMemory: true });
   try {
     expect((await f.register("https://unapproved.example.net/callback")).response.status).toBe(400);
     const r = await f.fetch("/mcp", { method: "POST", headers: { "cf-access-jwt-assertion": await f.login(), "content-type": "application/json" }, body: "{}" });
@@ -124,7 +124,7 @@ test("browser identity, unbound client and unapproved redirect never authorize M
 });
 
 test("consent is escaped, origin/cookie/subject bound, scope bounded and not replayable", async () => {
-  const f = await fixture();
+  const f = await fixture({ legacyInMemory: true });
   try {
     const page = await f.consent([scopes[0]!]);
     expect(page.html).not.toContain("<script>"); expect(page.html).toContain("&#60;script&#62;");
@@ -138,7 +138,7 @@ test("consent is escaped, origin/cookie/subject bound, scope bounded and not rep
 });
 
 test("authorization codes bind PKCE/resource and cannot be reused", async () => {
-  const f = await fixture();
+  const f = await fixture({ legacyInMemory: true });
   try {
     const page = await f.consent(), approved = await f.approve(page);
     const code = new URL(approved.headers.get("location")!).searchParams.get("code")!;
@@ -150,7 +150,7 @@ test("authorization codes bind PKCE/resource and cannot be reused", async () => 
 });
 
 test("a second approved client cannot redeem the first client's authorization code", async () => {
-  const f = await fixture();
+  const f = await fixture({ legacyInMemory: true });
   try {
     const second = await f.register(), otherClient = second.data.client_id as string;
     const subject = await hashIdentity([loginIssuer, "operator-one"]);
@@ -164,7 +164,7 @@ test("a second approved client cannot redeem the first client's authorization co
 });
 
 test("refresh cannot extend the original login's one-hour window", async () => {
-  const f = await fixture();
+  const f = await fixture({ legacyInMemory: true });
   try {
     const token = await f.grant(); f.setOffset(3_600_001);
     const r = await f.fetch("/oauth/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -175,7 +175,7 @@ test("refresh cannot extend the original login's one-hour window", async () => {
 });
 
 test("an approved client can reconnect after its bounded user grant expires", async () => {
-  const f = await fixture(); let client: Client | undefined;
+  const f = await fixture({ legacyInMemory: true }); let client: Client | undefined;
   try {
     const previous = await f.grant();
     // Advance KV expiry beyond a full grant window without retaining the old grant.
@@ -189,7 +189,7 @@ test("an approved client can reconnect after its bounded user grant expires", as
 });
 
 test("scope, expiry, binding removal, refresh and revocation stay enforced", async () => {
-  const f = await fixture(); let client: Client | undefined;
+  const f = await fixture({ legacyInMemory: true }); let client: Client | undefined;
   try {
     const token = await f.grant([scopes[0]!]); client = await f.connect(token.access_token, true);
     expect((await client.listTools()).tools.map(t => t.name)).toEqual(["list_authorized_routes"]);

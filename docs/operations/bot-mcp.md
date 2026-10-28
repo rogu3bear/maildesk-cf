@@ -215,6 +215,17 @@ wait can return with unresolved work; that outcome remains durably uncertain and
 non-resumable, and does not claim an unabortable read or write was canceled.
 These helpers must never enter a deployable Worker bundle.
 
+An optional native backend requires the boundary. The owner constructs its
+Miniflare runtime with the reserved KV directory and namespace, and returns the
+store adapter it owns; a backend-supplied namespace label cannot establish
+custody. Each owner/store permits one boundary claim, with no release or reset
+that could create a second queue. Native backend callbacks receive only the
+bounded construction capability, without permission to register a foreign store
+or claim another boundary.
+The older in-process memory fixture requires an explicit `legacyInMemory` option
+and reports `LEGACY_IN_MEMORY_ONLY`; it cannot construct a native backend or
+stand as native qualification evidence.
+
 Cloudflare **Managed OAuth** is a different route: it issues an opaque token to
 the client and forwards a browser-style assertion to the origin. Do not enable
 it in front of this Worker's own OAuth endpoints or treat its header as a
