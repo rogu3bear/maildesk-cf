@@ -53,6 +53,7 @@
     "esbuild": "0.28.1"
   },
   "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.2.4",
     "@modelcontextprotocol/server": "2.4.0",
     "jose": "6.2.8",
     "postal-mime": "2.7.5",
