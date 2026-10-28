@@ -6,6 +6,12 @@ import { relayRuntime } from "./relay-runtime";
 import { refreshRouteStatuses } from "../../workers/shared/status-store";
 import { hashIdentity } from "../../workers/mail-mcp/src/consent";
 import type { LocalOAuthBoundary } from "./local-oauth-boundary";
+import { chmodSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { reserveDisposableOAuthOwner, type DisposableOAuthIdentity, type DisposableOAuthOwner } from "./disposable-oauth-owner";
 
 // Bun fixture only; compiled-artifact tests separately use the native class.
 mock.module("cloudflare:workers", () => ({ WorkerEntrypoint: class {} }));
@@ -18,6 +24,7 @@ const jwk = { ...await exportJWK(keys.publicKey), kid: "fixture", alg: "RS256" }
 const resolveAccessKey = createLocalJWKSet({ keys: [jwk] });
 
 export class MemoryKV {
+  constructor(readonly namespaceId = crypto.randomUUID()) {}
   rows = new Map<string, { value: string; expires: number }>();
   writes = 0;
   async get(key: string, options?: string | { type?: string }) {
@@ -39,20 +46,40 @@ export interface OAuthFixtureBackend {
 export interface OAuthFixtureOptions {
   boundary?: LocalOAuthBoundary;
   skipRegistration?: boolean;
-  createBackend?: (fixture: Awaited<ReturnType<typeof relayRuntime>>, env: Record<string, any>, publicJwk: Record<string, any>) => Promise<OAuthFixtureBackend>;
+  directory?: string;
+  ownerIdentity?: DisposableOAuthIdentity;
+  createBackend?: (fixture: Awaited<ReturnType<typeof relayRuntime>>, env: Record<string, any>, publicJwk: Record<string, any>, owner: DisposableOAuthOwner) => Promise<OAuthFixtureBackend>;
 }
 
 export async function fixture(options: OAuthFixtureOptions = {}) {
+  if (options.createBackend && !options.ownerIdentity) throw new Error("native_fixture_identity_required");
+  const directory = options.directory ?? mkdtempSync(join(process.env.MAILDESK_FIXTURE_TEST_ROOT ?? tmpdir(), "maildesk-oauth-"));
+  if (!options.directory) chmodSync(directory, 0o700);
+  const identity = options.ownerIdentity ?? { runId: crypto.randomUUID(),
+    sourceHead: execFileSync("git", ["rev-parse", "HEAD"], { cwd: resolve(import.meta.dir, "../.."), encoding: "utf8" }).trim(),
+    artifactSha256: createHash("sha256").update(readFileSync(import.meta.path)).digest("hex") };
+  // Reserve before constructing a backend or opening any namespace. An empty
+  // persistent store can never substitute for this previous-attempt check.
+  const owner = reserveDisposableOAuthOwner(directory, identity);
+  owner.openNamespace();
   const f = await relayRuntime(); await refreshRouteStatuses(f.env);
-  let kv = new MemoryKV(); const subject = await hashIdentity([loginIssuer, "operator-one"]);
+  const close = f.db.close.bind(f.db);
+  f.db.close = () => {
+    const state = options.boundary?.snapshot();
+    if (state?.state === "closed" && state.quiescent) owner.close(); else owner.uncertain();
+    return close();
+  };
+  try {
+  let kv = new MemoryKV(owner.namespaceId); const subject = await hashIdentity([loginIssuer, "operator-one"]);
   const env = { ...f.env, OAUTH_KV: kv as unknown as KVNamespace, MAILDESK_MCP_MODE: "read_only", MAILDESK_MCP_AUTH_PROFILE: "cloudflare_oauth",
     MAILDESK_MCP_RESOURCE: resource, MAILDESK_MCP_ISSUER: origin, MAILDESK_ACCESS_TEAM_DOMAIN: loginIssuer, MAILDESK_ACCESS_AUD: "fixture-app",
     MAILDESK_MCP_REDIRECT_URIS_JSON: JSON.stringify([callback]),
     MAILDESK_MCP_BINDINGS_JSON: JSON.stringify([{ subject, client_id: "pending-admin-binding", operator: "operator@example.com" }]) };
   let offset = 0;
-  const backend = await options.createBackend?.(f, env, jwk);
+  const backend = await options.createBackend?.(f, env, jwk, owner);
   if (backend) { kv = backend.kv; env.OAUTH_KV = kv as unknown as KVNamespace; }
-  if (options.boundary) await options.boundary.attachEmptyStore(kv);
+  owner.assertNamespace(kv.namespaceId);
+  if (options.boundary) await options.boundary.attachEmptyStore(kv, owner);
   const worker = backend ? undefined : createCloudflareOAuth({ resolveAccessKey, now: () => Date.now() + offset });
   const context = { waitUntil() {}, passThroughOnException() {}, props: {} } as unknown as ExecutionContext;
   const fetch = (path: string, init?: RequestInit) => {
@@ -122,6 +149,7 @@ export async function fixture(options: OAuthFixtureOptions = {}) {
     const invoke = (storage: KVNamespace) => backend ? backend.admin(operation, storage) : operation(server.getOAuthApi({ ...env, OAUTH_KV: storage }));
     return options.boundary ? options.boundary.run(context => invoke(context.store(kv) as unknown as KVNamespace)) : invoke(kv as unknown as KVNamespace);
   };
-  return { ...f, env, kv, subject, fetch, login, register, bind, bootstrap, consent, approve, exchange, grant, connect, admin,
+  return { ...f, env, kv, owner, subject, fetch, login, register, bind, bootstrap, consent, approve, exchange, grant, connect, admin,
     get clientId() { return clientId; }, setOffset: (value: number) => { offset = value; } };
+  } catch (error) { owner.uncertain(); f.db.close(); throw error; }
 }

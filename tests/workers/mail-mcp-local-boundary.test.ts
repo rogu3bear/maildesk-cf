@@ -8,6 +8,12 @@ import { fixture, MemoryKV, origin, resource } from "../helpers/mcp-oauth-fixtur
 
 const turn = () => new Promise(resolve => setTimeout(resolve, 0));
 function latch() { let resolve!: () => void; const promise = new Promise<void>(r => { resolve = r; }); return { promise, resolve }; }
+async function attach(boundary: LocalOAuthBoundary, raw: MemoryKV) {
+  const directory = mkdtempSync(join(process.env.MAILDESK_FIXTURE_TEST_ROOT ?? tmpdir(), "maildesk-store-")); chmodSync(directory, 0o700);
+  const owner = reserveDisposableOAuthOwner(directory, { runId: crypto.randomUUID(), namespaceId: raw.namespaceId,
+    sourceHead: "0".repeat(40), artifactSha256: "0".repeat(64) });
+  owner.openNamespace(); await boundary.attachEmptyStore(raw as unknown as LocalOAuthStore, owner); return owner;
+}
 async function local() {
   const boundary = new LocalOAuthBoundary({ endsAt: Date.now() + 60_000 });
   const f = await fixture({ boundary, skipRegistration: true });
@@ -175,12 +181,12 @@ test("a lost write receipt closes the local instance, retaining data and the spe
     expect(boundary.snapshot().state).toBe("uncertain"); expect((await f.register()).response.status).toBe(503);
     expect(() => boundary.openRegistration(Date.now() + 30_000)).toThrow();
     const replacement = new LocalOAuthBoundary({ endsAt: Date.now() + 60_000 });
-    await expect(replacement.attachEmptyStore(f.kv as unknown as LocalOAuthStore)).rejects.toThrow("resume_forbidden");
+    await expect(replacement.attachEmptyStore(f.kv as unknown as LocalOAuthStore, f.owner)).rejects.toThrow("namespace_owner_mismatch");
   } finally { await boundary.close(); f.db.close(); }
 });
 
 test("registered deferred writes finish before the next operation and late writes are refused", async () => {
-  const boundary = new LocalOAuthBoundary({ endsAt: Date.now() + 60_000 }), raw = new MemoryKV(); await boundary.attachEmptyStore(raw as unknown as LocalOAuthStore);
+  const boundary = new LocalOAuthBoundary({ endsAt: Date.now() + 60_000 }), raw = new MemoryKV(); await attach(boundary, raw);
   const started = latch(), release = latch(); let escaped!: LocalOAuthStore, secondEntered = false;
   const first = boundary.run(async operation => { escaped = operation.store(raw as unknown as LocalOAuthStore);
     operation.executionContext().waitUntil((async () => { started.resolve(); await release.promise; await escaped.put("synthetic", "value"); })());
@@ -194,7 +200,7 @@ test("registered deferred writes finish before the next operation and late write
 
 test("cumulative record and write limits apply to parallel storage calls", async () => {
   const boundary = new LocalOAuthBoundary({ endsAt: Date.now() + 60_000, maxRecords: 2 }), raw = new MemoryKV();
-  await boundary.attachEmptyStore(raw as unknown as LocalOAuthStore);
+  await attach(boundary, raw);
   await expect(boundary.run(async operation => { const kv = operation.store(raw as unknown as LocalOAuthStore);
     await Promise.all([kv.put("one", "1"), kv.put("two", "2"), kv.put("three", "3")]);
   })).rejects.toThrow();
@@ -203,7 +209,7 @@ test("cumulative record and write limits apply to parallel storage calls", async
 
 test("a failed deferred write withholds the outcome and every subsequent admission", async () => {
   const boundary = new LocalOAuthBoundary({ endsAt: Date.now() + 60_000 }), raw = new MemoryKV();
-  await boundary.attachEmptyStore(raw as unknown as LocalOAuthStore);
+  await attach(boundary, raw);
   const original = raw.put.bind(raw);
   raw.put = async (...args) => { await original(...args); throw new Error("synthetic_deferred_ack_lost"); };
   await expect(boundary.run(async operation => {
@@ -230,7 +236,7 @@ test("wall-clock rollback cannot extend the local lease or registration window",
 
 test("byte, queue and request budgets bound actual admitted work", async () => {
   const boundary = new LocalOAuthBoundary({ endsAt: Date.now() + 60_000, maxWriteBytes: 5, maxQueued: 1, maxRequests: 2 }), raw = new MemoryKV();
-  await boundary.attachEmptyStore(raw as unknown as LocalOAuthStore); const entered = latch(), release = latch();
+  await attach(boundary, raw); const entered = latch(), release = latch();
   const first = boundary.run(async () => { entered.resolve(); await release.promise; }); await entered.promise;
   await expect(boundary.run(async () => "queue_overflow")).rejects.toThrow(); release.resolve(); await first;
   await expect(boundary.run(async operation => operation.store(raw as unknown as LocalOAuthStore).put("key", "too_large"))).rejects.toThrow();
@@ -241,12 +247,90 @@ test("byte, queue and request budgets bound actual admitted work", async () => {
 
 test("closing or lease expiry withholds results and drains started writes without reopening", async () => {
   let now = 1_000; const boundary = new LocalOAuthBoundary({ now: () => now, endsAt: 2_000 }), raw = new MemoryKV();
-  await boundary.attachEmptyStore(raw as unknown as LocalOAuthStore); const entered = latch(), release = latch(), original = raw.put.bind(raw);
+  await attach(boundary, raw); const entered = latch(), release = latch(), original = raw.put.bind(raw);
   raw.put = async (...args) => { entered.resolve(); await release.promise; await original(...args); };
   const work = boundary.run(async operation => { await operation.store(raw as unknown as LocalOAuthStore).put("retained", "value"); return "withheld"; });
   await entered.promise; const closing = boundary.close(); now = 2_001; release.resolve();
   await expect(work).rejects.toThrow(); await closing; expect(raw.rows.has("retained")).toBe(true);
-  await expect(boundary.run(async () => "must_not_start")).rejects.toThrow(); expect(boundary.snapshot().state).toBe("closed");
+  await expect(boundary.run(async () => "must_not_start")).rejects.toThrow(); expect(boundary.snapshot().state).toBe("uncertain");
+});
+
+test("a deferred failure cannot skip a started put when reporting quiescence", async () => {
+  const boundary = new LocalOAuthBoundary({ endsAt: Date.now() + 60_000 }), raw = new MemoryKV(); const owner = await attach(boundary, raw);
+  const entered = latch(), release = latch(), original = raw.put.bind(raw);
+  raw.put = async (...args) => { entered.resolve(); await release.promise; await original(...args); };
+  const work = boundary.run(async operation => {
+    void operation.store(raw as unknown as LocalOAuthStore).put("retained", "late-known-write").catch(() => {});
+    await entered.promise; operation.executionContext().waitUntil(Promise.reject(new Error("synthetic_deferred_failure")));
+    return "withheld";
+  });
+  void work.catch(() => {}); await entered.promise; await turn();
+  let returned = false; const closing = boundary.close().then(result => { returned = true; return result; });
+  await turn(); expect(returned).toBe(false); expect(boundary.snapshot().inFlightIo).toBe(1);
+  release.resolve(); await expect(work).rejects.toThrow(); expect(await closing).toEqual({ state: "uncertain", quiescent: true });
+  expect(raw.rows.has("retained")).toBe(true);
+  expect(JSON.parse(readFileSync(owner.path, "utf8").trim().split("\n").at(-1)!).state).toBe("uncertain");
+});
+
+test("queued reads check the lease before starting after an earlier read", async () => {
+  let now = 1_000; const boundary = new LocalOAuthBoundary({ now: () => now, endsAt: 2_000 }), raw = new MemoryKV(); await attach(boundary, raw);
+  const entered = latch(), release = latch(); let reads = 0;
+  raw.get = async () => { reads++; entered.resolve(); await release.promise; return null; };
+  const work = boundary.run(async operation => {
+    const store = operation.store(raw as unknown as LocalOAuthStore), first = store.get("first"), second = store.get("second");
+    await Promise.all([first, second]);
+  });
+  void work.catch(() => {}); await entered.promise; now = 2_001; release.resolve();
+  await expect(work).rejects.toThrow(); expect(reads).toBe(1); expect(boundary.snapshot().state).toBe("uncertain"); await boundary.close();
+});
+
+test("read calls exhaust total and queued storage budgets before additional dispatch", async () => {
+  const boundary = new LocalOAuthBoundary({ endsAt: Date.now() + 60_000, maxStorageCalls: 3 }), raw = new MemoryKV(); await attach(boundary, raw);
+  await boundary.run(async operation => { const store = operation.store(raw as unknown as LocalOAuthStore); await store.get("one"); await store.list(); });
+  await expect(boundary.run(async operation => operation.store(raw as unknown as LocalOAuthStore).get("excess"))).rejects.toThrow();
+  expect(boundary.snapshot().storageCalls).toBe(3); await boundary.close();
+  const queued = new LocalOAuthBoundary({ endsAt: Date.now() + 60_000, maxQueuedStorageCalls: 1 }), other = new MemoryKV(); await attach(queued, other);
+  const entered = latch(), release = latch(); other.get = async () => { entered.resolve(); await release.promise; return null; };
+  const work = queued.run(async operation => { const store = operation.store(other as unknown as LocalOAuthStore);
+    const first = store.get("held"); await entered.promise;
+    expect(() => store.list()).toThrow("storage_call_budget"); release.resolve(); await first;
+  });
+  await expect(work).rejects.toThrow(); expect(queued.snapshot().state).toBe("uncertain"); await queued.close();
+});
+
+test("an unresolved read bounds close without claiming cancellation or quiescence", async () => {
+  const boundary = new LocalOAuthBoundary({ endsAt: Date.now() + 60_000, maxOperationMs: 15 }), raw = new MemoryKV(); const owner = await attach(boundary, raw);
+  const entered = latch(); raw.get = () => { entered.resolve(); return new Promise(() => {}); };
+  const work = boundary.run(async operation => operation.store(raw as unknown as LocalOAuthStore).get("never"));
+  void work.catch(() => {}); await entered.promise; const closing = boundary.close();
+  await expect(work).rejects.toThrow("unresolved_work"); expect(await closing).toEqual({ state: "uncertain", quiescent: false });
+  expect(boundary.snapshot().inFlightIo).toBe(1); await expect(boundary.run(async () => "forbidden")).rejects.toThrow();
+  expect(JSON.parse(readFileSync(owner.path, "utf8").trim().split("\n").at(-1)!).state).toBe("uncertain");
+  const replacement = new LocalOAuthBoundary({ endsAt: Date.now() + 60_000 });
+  await expect(replacement.attachEmptyStore(raw as unknown as LocalOAuthStore, owner)).rejects.toThrow("namespace_owner_mismatch");
+});
+
+test("the fixture refuses a used directory before an optional backend can reopen an empty namespace", async () => {
+  const boundary = new LocalOAuthBoundary({ endsAt: Date.now() + 60_000 }); const f = await fixture({ boundary, skipRegistration: true });
+  expect(f.kv.rows.size).toBe(0); boundary.uncertain(); await boundary.close(); f.db.close();
+  let opened = false;
+  await expect(fixture({ directory: f.owner.directory, skipRegistration: true,
+    ownerIdentity: { runId: crypto.randomUUID(), sourceHead: "0".repeat(40), artifactSha256: "0".repeat(64) },
+    createBackend: async () => { opened = true; throw new Error("must_not_open_state"); },
+  })).rejects.toThrow("EEXIST");
+  expect(opened).toBe(false); expect(f.kv.rows.size).toBe(0);
+});
+
+test("the actual fixture administration path cannot perform unbounded storage reads", async () => {
+  const boundary = new LocalOAuthBoundary({ endsAt: Date.now() + 60_000, maxStorageCalls: 6 });
+  const f = await fixture({ boundary, skipRegistration: true });
+  try {
+    boundary.openRegistration(Date.now() + 30_000); await f.bootstrap();
+    await expect(f.admin(async api => { for (let i = 0; i < 10; i++) await api.listClients(); })).rejects.toThrow();
+    expect(boundary.snapshot().storageCalls).toBe(6); expect(boundary.snapshot().state).toBe("uncertain");
+    expect((await f.register()).response.status).toBe(503);
+    expect(JSON.parse(readFileSync(f.owner.path, "utf8").trim().split("\n").at(-1)!).state).toBe("uncertain");
+  } finally { await boundary.close(); f.db.close(); }
 });
 
 test("exclusive custody survives process interruption and refuses any restart of that directory", async () => {

@@ -198,15 +198,22 @@ connection.
 The test-only `LocalOAuthBoundary` supplies a narrower disposable fixture: one
 supervised process and store, all requests and host administration serialized
 through completion, including registered deferred work, and finite request,
-queue, record and write-byte limits. Registration defaults closed. Its owner may
+queue, storage-call, record and write-byte limits. Every queued storage call,
+including reads, checks the lease before it starts. Registration defaults closed. Its owner may
 open one short window with one attempt; malformed input or an uncertain result
 can consume that attempt without creating a client. There is no automatic reset.
 Unknown writes or lost authority close admission, and an exclusive attempt
-journal prevents restarting a used fixture directory. Existing state remains for
+journal is reserved by the fixture constructor before a backend opens its bound
+namespace, and prevents restarting a used fixture directory even when that store
+is empty. Existing state remains for
 reconciliation. All writers must use this boundary; it is not an authority for
 another process or a distributed deployment. Native cleanup, administrative
 coverage and exact artifact/source qualification remain required before claiming
-that fixture result. These helpers must never enter a deployable Worker bundle.
+that fixture result. `close()` reports quiescence separately from admission
+closure. Failure in one drain branch still waits for other started I/O. A bounded
+wait can return with unresolved work; that outcome remains durably uncertain and
+non-resumable, and does not claim an unabortable read or write was canceled.
+These helpers must never enter a deployable Worker bundle.
 
 Cloudflare **Managed OAuth** is a different route: it issues an opaque token to
 the client and forwards a browser-style assertion to the origin. Do not enable
