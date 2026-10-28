@@ -127,11 +127,19 @@ Maildesk policy/status reads and the two tools are unchanged. The example
 remains disabled and does not bind a namespace by default.
 
 The library owns discovery, dynamic client registration, PKCE, authorization
-codes, encrypted token properties, refresh and revocation. Its browser-bound,
-one-use consent helpers are reused. The application also binds consent to the
+codes, encrypted token properties, refresh and revocation. Its browser-bound
+consent helpers are reused. The application also binds consent to the
 verified login subject and requested scope ceiling. The page escapes client
 metadata, names the operator/client/redirect destination and read scopes, and
 offers Allow and Deny with framing and same-origin form protections.
+
+The pinned provider consumes consent with KV `get` followed by `delete`, and
+redeems codes through separate grant reads and writes. Sequential replay is
+rejected; simultaneous requests can both pass those operations. Browser-cookie
+binding and PKCE remain required, but these operations do not provide distributed
+single consumption. Replaying an already-used matching code can revoke the
+earlier grant before the verifier check. A duplicate may therefore require fresh
+consent; an ambiguous response must not be automatically replayed.
 
 Access protects **only the browser `/authorize` page** for this dedicated MCP
 hostname. The Worker verifies that page's Access assertion against the exact
@@ -176,6 +184,29 @@ verified browser login is required after the bounded grant window. Qualify
 actual KV propagation, partial revocation, concurrent requests and Access policy
 changes before a production pilot. Local memory-KV tests do not prove provider
 consistency or account configuration.
+
+Keep distributed OAuth deployment disabled and unqualified until its consistency,
+registration-abuse and revocation boundaries have their own proof. Anonymous
+registration currently accepts allowed public-client metadata without a global
+quota and creates a client record with the provider's normal lifetime. An empty
+operator binding list prevents grants; it does not bound registration storage.
+The exact Origin check also rejects browser clients on another origin before
+provider CORS handling. This slice targets backend clients, whose actual Origin
+behavior must be qualified individually; do not relax that check to force a
+connection.
+
+The test-only `LocalOAuthBoundary` supplies a narrower disposable fixture: one
+supervised process and store, all requests and host administration serialized
+through completion, including registered deferred work, and finite request,
+queue, record and write-byte limits. Registration defaults closed. Its owner may
+open one short window with one attempt; malformed input or an uncertain result
+can consume that attempt without creating a client. There is no automatic reset.
+Unknown writes or lost authority close admission, and an exclusive attempt
+journal prevents restarting a used fixture directory. Existing state remains for
+reconciliation. All writers must use this boundary; it is not an authority for
+another process or a distributed deployment. Native cleanup, administrative
+coverage and exact artifact/source qualification remain required before claiming
+that fixture result. These helpers must never enter a deployable Worker bundle.
 
 Cloudflare **Managed OAuth** is a different route: it issues an opaque token to
 the client and forwards a browser-style assertion to the origin. Do not enable
