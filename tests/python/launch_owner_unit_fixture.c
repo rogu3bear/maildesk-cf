@@ -8,7 +8,8 @@ static unsigned checks, contexts;
 #define CHECK(x) do { ++checks; if (!(x)) { \
     fprintf(stderr,"FAIL %s:%u: %s\n",__func__,__LINE__,#x); return 1; \
 } } while (0)
-struct fake { char trace[256]; unsigned calls; int setup_mode, spawn_mode, abort_mode, wait_mode, restore_mode; };
+struct fake { char trace[256]; unsigned calls; int setup_mode, spawn_mode, abort_mode, wait_mode, restore_mode;
+    unsigned signal_calls; struct mf_process abort_epoch; };
 static void trace(struct fake *f, char ch) { if (f->calls<255) f->trace[f->calls++]=ch; }
 static void setup(void *p, int32_t owner, struct lo_call *c) {
     struct fake *f=p; trace(f,'P'); c->owner_pid=owner; c->stage=LO_MASK_READ; c->native_call_present=1;
@@ -38,12 +39,26 @@ static void spawn_held(void *p, int32_t owner, const struct lo_plan *plan, struc
         c->attributes_destroy=(struct lo_teardown){1,EBUSY,0};
     }
 }
-static void abort_child(void *p, int32_t owner, int32_t pid, struct lo_call *c) {
-    struct fake *f=p; trace(f,'K'); c->owner_pid=owner; c->stage=LO_ABORT; c->native_call_present=1;
-    if (pid!=owner+1) c->adapter_error=LO_INVALID;
-    if (f->abort_mode==1) { c->result=-1; c->native_errno=ESRCH; c->adapter_error=LO_NATIVE; }
-    if (f->abort_mode==2) ++c->owner_pid;
+static void abort_child(void *p, const struct mf_process *owner,
+                        const struct mf_process *epoch, struct lo_call *c) {
+    struct fake *f=p; trace(f,'K'); c->owner_pid=owner->pid;
+    f->abort_epoch=*epoch; c->stage=LO_ABORT_SIGNAL; c->native_call_present=1;
+    if (epoch->pid!=owner->pid+1) c->adapter_error=LO_INVALID;
+    if (f->abort_mode==2) {
+        ++c->owner_pid; c->adapter_error=LO_OWNER_CHANGED; c->stage=LO_ABORT_OWNER_TOKEN; return;
+    }
+    if (f->abort_mode==5) {
+        c->adapter_error=LO_MAPPING; c->stage=LO_ABORT_TOKEN; c->native_call_present=0; return;
+    }
+    if (f->abort_mode==6) return; /* No API-call presence must never imply success. */
+    ++f->signal_calls; c->signal_call_present=1;
+    if (f->abort_mode==1) { c->result=ESRCH; c->native_errno=ESRCH; c->adapter_error=LO_NATIVE; }
+    if (f->abort_mode==3) c->native_errno=EDOM; /* API result0 with observed ambient33. */
+    if (f->abort_mode==4) { c->result=EPERM; c->adapter_error=LO_NATIVE; }
+    if (f->abort_mode==7) { c->result=-1; c->native_errno=EIO; c->adapter_error=LO_NATIVE; }
+    c->signal_result=c->result; c->signal_errno=c->native_errno;
 }
+
 static void wait_child(void *p, int32_t owner, int32_t pid, struct lo_call *c) {
     struct fake *f=p; trace(f,'W'); c->owner_pid=owner; c->stage=LO_WAIT; c->native_call_present=1;
     c->result=pid; c->status_present=1; c->wait_status=9;
@@ -85,6 +100,17 @@ static struct lo_context *make(struct fake *f) {
     struct lo_context *c=lo_create(&io,&o,&parent,&p,&error); if (c) ++contexts;
     return error ? NULL : c;
 }
+/* Synthetic unit input only, not a token source or authentication certificate.
+ * It is deliberately constructed independently of diagnostic candidates. */
+static struct mf_process expected_epoch(void) {
+    struct mf_process parent=owner();
+    struct mf_process p={.pid=900011,.pidversion=31,.birth_seconds=102,.birth_microseconds=2,
+        .ppid=900010,.original_ppid=900010,.pgid=90,.session=90,.parent_pid=900010,.parent_pidversion=18};
+    memset(p.audit,7,32); memcpy(p.parent_audit,parent.audit,32); return p;
+}
+static int abort_expected(struct lo_context *c) {
+    struct mf_process p=expected_epoch(); return lo_abort(c,&p);
+}
 static struct lo_candidate candidate(void) {
     struct lo_candidate v={.origin=origin(),.owner=owner(),.start_sequence=10,.fork_sequence=12,.exec_sequence=14,.end_sequence=17};
     memset(v.source_sha256,5,32);
@@ -95,7 +121,7 @@ static struct lo_candidate candidate(void) {
     memset(v.exec_post.audit,7,32); return v;
 }
 static int clean(struct lo_context *c) {
-    CHECK(lo_abort(c)==LO_OK); CHECK(lo_reap(c)==LO_OK); CHECK(lo_close(c)==LO_OK);
+    CHECK(abort_expected(c)==LO_OK); CHECK(lo_reap(c)==LO_OK); CHECK(lo_close(c)==LO_OK);
     CHECK(lo_destroy(c)==LO_OK); return 0;
 }
 static int ordering_and_refusal(void) {
@@ -152,7 +178,7 @@ static int setup_and_spawn_failures(void) {
     CHECK(lo_prepare(c)==LO_OK); CHECK(lo_spawn_held(c)==LO_NATIVE); CHECK(lo_snapshot(c,&s)==LO_OK);
     CHECK(s.spawn_call.spawn_result==ENOENT && s.spawn_call.result==ENOENT && s.spawn_call.native_errno==0);
     CHECK(!s.spawn_call.pid_present && !s.child_pid); CHECK(lo_spawn_held(c)==LO_LATCHED);
-    CHECK(lo_abort(c)==LO_CUSTODY_LOST); CHECK(lo_close(c)==LO_BUSY); CHECK(!strcmp(f.trace,"PS"));
+    CHECK(abort_expected(c)==LO_CUSTODY_LOST); CHECK(lo_close(c)==LO_BUSY); CHECK(!strcmp(f.trace,"PS"));
     f=(struct fake){.spawn_mode=2}; c=make(&f); CHECK(c);
     CHECK(lo_prepare(c)==LO_OK); CHECK(lo_spawn_held(c)==LO_NATIVE); CHECK(lo_snapshot(c,&s)==LO_OK);
     CHECK(s.phase==LO_HELD && s.child_pid==900011 && s.spawn_call.stage==LO_CLEANUP);
@@ -175,22 +201,23 @@ static int mapping_and_cleanup_diagnostics(void) {
     struct lo_candidate v=candidate(); ++v.origin.observer_epoch;
     CHECK(lo_note_candidate(c,&v)==LO_MAPPING); CHECK(lo_snapshot(c,&s)==LO_OK);
     CHECK(s.first_rejection==LO_MAPPING && s.rejected_candidate.origin.observer_epoch==8);
-    CHECK(lo_abort(c)==LO_NATIVE); CHECK(lo_reap(c)==LO_BUSY); f.wait_mode=2;
+    CHECK(abort_expected(c)==LO_NATIVE); CHECK(lo_reap(c)==LO_BUSY); f.wait_mode=2;
     CHECK(lo_reap(c)==LO_CUSTODY_LOST); CHECK(lo_close(c)==LO_BUSY);
     CHECK(lo_snapshot(c,&after)==LO_OK); CHECK(!memcmp(&s.first_failure,&after.first_failure,sizeof(s.first_failure)));
-    CHECK(after.abort_call.result==-1 && after.abort_call.native_errno==ESRCH);
+    CHECK(after.abort_call.result==ESRCH && after.abort_call.native_errno==ESRCH);
+    CHECK(after.abort_call.signal_call_present && after.abort_call.signal_result==ESRCH);
     CHECK(after.first_wait_present && after.first_wait_call.result==0);
     CHECK(after.first_wait_failure_present && after.first_wait_failure.result==-1 && after.first_wait_failure.native_errno==ECHILD);
     CHECK(!after.terminal_present && after.custody_lost); unsigned calls=f.calls;
-    CHECK(lo_abort(c)==LO_CUSTODY_LOST); CHECK(lo_reap(c)==LO_ORDER); CHECK(f.calls==calls);
+    CHECK(abort_expected(c)==LO_CUSTODY_LOST); CHECK(lo_reap(c)==LO_ORDER); CHECK(f.calls==calls);
     f=(struct fake){.wait_mode=5,.restore_mode=1}; c=make(&f); CHECK(c);
     CHECK(lo_prepare(c)==LO_OK); CHECK(lo_spawn_held(c)==LO_OK); CHECK(lo_note_candidate(c,&v)==LO_MAPPING);
-    CHECK(lo_abort(c)==LO_OK); CHECK(lo_reap(c)==LO_NATIVE); CHECK(lo_close(c)==LO_NATIVE);
+    CHECK(abort_expected(c)==LO_OK); CHECK(lo_reap(c)==LO_NATIVE); CHECK(lo_close(c)==LO_NATIVE);
     CHECK(lo_snapshot(c,&after)==LO_OK); CHECK(after.first_failure.adapter_error==LO_MAPPING);
     CHECK(after.terminal_present && after.phase==LO_REAPED && after.first_wait_failure.native_errno==EIO);
     CHECK(after.restore_call.native_errno==EIO && after.abort_call.result==0);
     struct lo_call terminal=after.terminal; calls=f.calls;
-    CHECK(lo_abort(c)==LO_ORDER); CHECK(lo_reap(c)==LO_ORDER); CHECK(lo_close(c)==LO_LATCHED); CHECK(f.calls==calls);
+    CHECK(abort_expected(c)==LO_ORDER); CHECK(lo_reap(c)==LO_ORDER); CHECK(lo_close(c)==LO_LATCHED); CHECK(f.calls==calls);
     CHECK(lo_snapshot(c,&after)==LO_OK); CHECK(!memcmp(&terminal,&after.terminal,sizeof(terminal)));
     return 0;
 }
@@ -223,12 +250,12 @@ static int waiter_bounds_and_snapshots(void) {
     for (int mode=3;mode<=7;++mode) {
         if (mode==5) continue;
         struct fake f={.wait_mode=mode}; struct lo_context *c=make(&f); struct lo_snapshot s; CHECK(c);
-        CHECK(lo_prepare(c)==LO_OK); CHECK(lo_spawn_held(c)==LO_OK); CHECK(lo_abort(c)==LO_OK);
+        CHECK(lo_prepare(c)==LO_OK); CHECK(lo_spawn_held(c)==LO_OK); CHECK(abort_expected(c)==LO_OK);
         CHECK(lo_reap(c)==LO_CUSTODY_LOST); CHECK(lo_snapshot(c,&s)==LO_OK);
         CHECK(!s.terminal_present && s.first_wait_failure_present && s.custody_lost);
     }
     struct fake f={.wait_mode=1}; struct lo_context *c=make(&f); struct lo_snapshot s; CHECK(c);
-    CHECK(lo_prepare(c)==LO_OK); CHECK(lo_spawn_held(c)==LO_OK); CHECK(lo_abort(c)==LO_OK);
+    CHECK(lo_prepare(c)==LO_OK); CHECK(lo_spawn_held(c)==LO_OK); CHECK(abort_expected(c)==LO_OK);
     for (int i=0;i<LO_WAIT_LIMIT;++i) CHECK(lo_reap(c)==LO_BUSY);
     unsigned calls=f.calls; CHECK(lo_reap(c)==LO_BOUND); CHECK(f.calls==calls);
     CHECK(lo_snapshot(c,&s)==LO_OK); CHECK(s.wait_calls==64 && s.wait_bound_reached && !s.terminal_present);
@@ -237,9 +264,72 @@ static int waiter_bounds_and_snapshots(void) {
     s.candidate.exec_post.pid=123; CHECK(lo_snapshot(c,&s)==LO_OK); CHECK(s.candidate.exec_post.pid==900011);
     CHECK(clean(c)==0); return 0;
 }
+static int explicit_abort_epoch_required(void) {
+    for (int mode=0; mode<8; ++mode) {
+        struct fake f={0}; struct lo_context *c=make(&f); struct lo_snapshot before, after;
+        CHECK(c); CHECK(lo_prepare(c)==LO_OK); CHECK(lo_spawn_held(c)==LO_OK);
+        struct lo_candidate v=candidate(); CHECK(lo_note_candidate(c,&v)==LO_OK);
+        struct mf_process p=expected_epoch();
+        if (mode==1) ++p.pid;
+        if (mode==2) ++p.parent_pidversion;
+        if (mode==3) ++p.parent_audit[0];
+        if (mode==4) p.birth_seconds=1;
+        if (mode==5) p.ppid=1;
+        if (mode==6) memset(p.audit,0,32);
+        if (mode==7) p.original_ppid=1;
+        CHECK(lo_abort(c,mode ? &p : NULL)==LO_MAPPING);
+        CHECK(lo_snapshot(c,&before)==LO_OK); CHECK(before.abort_attempted);
+        CHECK(before.abort_epoch_present==(unsigned)(mode!=0));
+        CHECK(before.abort_call.stage==LO_ABORT_INPUT && !before.abort_call.native_call_present);
+        CHECK(!before.abort_call.signal_call_present && f.signal_calls==0);
+        CHECK(before.candidate_present && before.phase==LO_HELD && before.child_pid==900011);
+        unsigned calls=f.calls;
+        CHECK(abort_expected(c)==LO_CUSTODY_LOST); CHECK(lo_reap(c)==LO_ORDER);
+        CHECK(lo_close(c)==LO_BUSY); CHECK(f.calls==calls);
+        CHECK(lo_snapshot(c,&after)==LO_OK);
+        CHECK(!memcmp(&before.abort_call,&after.abort_call,sizeof(before.abort_call)));
+        CHECK(!memcmp(&before.first_failure,&after.first_failure,sizeof(before.first_failure)));
+    }
+    return 0;
+}
+static int audit_signal_results_and_lost_context(void) {
+    for (int mode=0; mode<=7; ++mode) {
+        struct fake f={.abort_mode=mode}; struct lo_context *c=make(&f); struct lo_snapshot before, after;
+        CHECK(c); CHECK(lo_prepare(c)==LO_OK); CHECK(lo_spawn_held(c)==LO_OK);
+        struct mf_process p=expected_epoch();
+        if (mode==5) { ++p.pidversion; ++p.audit[0]; } /* Native decoder/epoch mismatch injection. */
+        int want=(mode==0 || mode==3) ? LO_OK : mode==5 ? LO_MAPPING : LO_NATIVE;
+        CHECK(lo_abort(c,&p)==want); CHECK(lo_snapshot(c,&before)==LO_OK);
+        CHECK(before.abort_epoch_present && before.abort_epoch.pidversion==p.pidversion);
+        CHECK(!memcmp(before.abort_epoch.audit,p.audit,32));
+        CHECK(!memcmp(f.abort_epoch.audit,p.audit,32));
+        CHECK(f.abort_epoch.birth_seconds==p.birth_seconds);
+        CHECK(before.abort_call.signal_call_present==(unsigned)(mode!=2 && mode!=5 && mode!=6));
+        CHECK(f.signal_calls==(unsigned)(mode!=2 && mode!=5 && mode!=6));
+        if (mode==1) CHECK(before.abort_call.result==ESRCH && before.abort_call.signal_result==ESRCH);
+        if (mode==3) CHECK(before.abort_call.result==0 && before.abort_call.native_errno==EDOM &&
+                           before.abort_call.signal_errno==EDOM && !before.first_failure_present);
+        if (mode==4) CHECK(before.abort_call.result==EPERM && before.abort_call.native_errno==0);
+        if (mode==2) CHECK(before.custody_lost && before.abort_call.stage==LO_ABORT_OWNER_TOKEN);
+        if (mode==7) CHECK(before.custody_lost && before.abort_call.signal_result==-1);
+        p.audit[0]++; /* Caller mutation cannot rewrite retained first input. */
+        unsigned calls=f.calls;
+        CHECK(lo_abort(c,&p)==LO_CUSTODY_LOST); CHECK(f.calls==calls);
+        CHECK(lo_snapshot(c,&after)==LO_OK);
+        CHECK(!memcmp(&before.abort_call,&after.abort_call,sizeof(before.abort_call)));
+        CHECK(!memcmp(&before.abort_epoch,&after.abort_epoch,sizeof(before.abort_epoch)));
+        if (mode==2 || mode==5 || mode==6 || mode==7) {
+            CHECK(lo_reap(c)==LO_ORDER); CHECK(lo_close(c)==LO_BUSY); CHECK(f.calls==calls);
+        } else {
+            CHECK(lo_reap(c)==LO_OK); CHECK(lo_close(c)==LO_OK); CHECK(lo_destroy(c)==LO_OK);
+        }
+    }
+    return 0;
+}
 int main(void) {
     if (ordering_and_refusal() || invalid_plans() || setup_and_spawn_failures() ||
-        mapping_and_cleanup_diagnostics() || identity_and_candidate_refusals() || waiter_bounds_and_snapshots()) return 1;
+        mapping_and_cleanup_diagnostics() || identity_and_candidate_refusals() || waiter_bounds_and_snapshots() ||
+        explicit_abort_epoch_required() || audit_signal_results_and_lost_context()) return 1;
     printf("{\"schema\":\"maildesk-launch-owner-injected/v1\",\"contexts\":%u,"
            "\"checks\":%u,\"failures\":0,\"OS_adapter_linked\":false}\n",contexts,checks);
     return 0;

@@ -1,6 +1,9 @@
 /* DORMANT OS adapter. Compile only; no entrypoint or runtime caller. */
 #include "native_launch_owner.h"
 #include <errno.h>
+#include <bsm/libbsm.h>
+#include <libproc.h>
+#include <mach/mach.h>
 #include <spawn.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -121,10 +124,57 @@ done:
         cleanup_result(c,&c->attributes_destroy,result,error);
     }
 }
-static void abort_child(void *user, int32_t expected, int32_t pid, struct lo_call *c) {
-    (void)user; if (!self(c,expected)) return;
-    errno=0; unix_result(c,LO_ABORT,kill(pid,SIGKILL));
+/* No raw token word layout or guessed epoch counter in the portable core. */
+_Static_assert(sizeof(audit_token_t)==sizeof(((struct mf_process *)0)->audit),
+               "Opaque fact token must match the actual public SDK audit token");
+static int epoch_token(const struct mf_process *p, audit_token_t *token) {
+    memcpy(token,p->audit,sizeof(*token));
+    return audit_token_to_pid(*token)==p->pid &&
+        audit_token_to_pidversion(*token)==p->pidversion &&
+        audit_token_to_euid(*token)==p->euid && audit_token_to_egid(*token)==p->egid;
 }
+static void abort_child(void *user, const struct mf_process *owner,
+                        const struct mf_process *epoch, struct lo_call *c) {
+    struct lo_native_state *s=user;
+    c->stage=LO_ABORT_INPUT;
+    if (!s) { c->adapter_error=LO_INVALID; return; }
+    if (s->abort_attempted) { c->adapter_error=LO_ORDER; return; }
+    s->abort_attempted=1;
+    if (!owner || !epoch || owner->pid<=0 || epoch->pid<=0 || epoch->pid==owner->pid ||
+        epoch->ppid!=owner->pid || epoch->original_ppid!=owner->pid) {
+        c->adapter_error=LO_INVALID; return;
+    }
+    audit_token_t token, expected_owner, current_owner, parent;
+    c->stage=LO_ABORT_TOKEN;
+    if (!epoch_token(epoch,&token) || !epoch_token(owner,&expected_owner)) {
+        c->adapter_error=LO_MAPPING; return;
+    }
+    memcpy(&parent,epoch->parent_audit,sizeof(parent));
+    if (epoch->parent_pid!=owner->pid || epoch->parent_pidversion!=owner->pidversion ||
+        audit_token_to_pid(parent)!=owner->pid ||
+        audit_token_to_pidversion(parent)!=owner->pidversion ||
+        memcmp(&parent,&expected_owner,sizeof(parent))) {
+        c->adapter_error=LO_MAPPING; return;
+    }
+    if (!self(c,owner->pid)) return;
+    mach_msg_type_number_t count=TASK_AUDIT_TOKEN_COUNT;
+    errno=0;
+    kern_return_t kr=task_info(mach_task_self(),TASK_AUDIT_TOKEN,(task_info_t)&current_owner,&count);
+    c->stage=LO_ABORT_OWNER_TOKEN; c->result=kr; c->native_errno=errno;
+    c->native_call_present=1; c->owner_audit_count=count;
+    if (kr!=KERN_SUCCESS) { c->adapter_error=LO_NATIVE; return; }
+    if (count!=TASK_AUDIT_TOKEN_COUNT || memcmp(&current_owner,&expected_owner,sizeof(current_owner))) {
+        c->adapter_error=LO_OWNER_CHANGED; return;
+    }
+    /* The caller/transport must qualify full birth/epoch/custody provenance.
+     * Token field consistency and a self check do not authenticate its source. */
+    errno=0;
+    int result=proc_signal_with_audittoken(&token,SIGKILL), observed_errno=errno;
+    c->stage=LO_ABORT_SIGNAL; c->result=result; c->native_errno=observed_errno;
+    c->signal_call_present=1; c->signal_result=result; c->signal_errno=observed_errno;
+    if (result!=0) c->adapter_error=LO_NATIVE; /* Positive errno VALUE, not ambient errno. */
+}
+
 static void wait_child(void *user, int32_t expected, int32_t pid, struct lo_call *c) {
     (void)user; if (!self(c,expected)) return;
     int status=0;

@@ -75,24 +75,59 @@ transport. There is no SIGCONT, supplied-true override, eligibility flag or
 environment switch that can release a producer. The current primitive is not a
 complete launch controller; real enrollment and effect closure remain missing.
 
-Explicit cleanup is separate from discovery/admission. With retained direct-child
-custody, abort sends at most one SIGKILL through the adapter. Reap is not allowed
-before abort. It polls only that child with WNOHANG, at most 64 calls. ESRCH is
+Explicit abort is separate from discovery/admission. `lo_abort(context, epoch)`
+requires the full expected native child record, including opaque raw audit token,
+birth/exec identity and exact parent join. It must come from the caller's
+independently qualified authenticated transport/lifecycle source; this module
+neither authenticates supplied data nor issues an authorization boolean or
+certificate. Candidate diagnostics never provide a default abort target. A
+caller cannot turn `lo_note_candidate` correlation into authenticated provenance.
+
+The portable core checks complete structural fields, child/owner PID and parent
+joins without decoding SDK token words. It retains the first explicit abort
+input separately. Missing or structurally mismatched input consumes the single
+request, records a logical failure without a callback and retains the unresolved
+child. Native rejection without an attempted signal also forbids reaping through
+this primitive. An unresolved context is not silently destroyed/reset/retried.
+
+At the native boundary, the opaque token bytes are copied into the actual SDK
+`audit_token_t` with a compile-time size check. Public libbsm accessors validate
+PID, pidversion, effective UID/GID, and the parent token's exact owner join; no
+counter increment, raw word indexing or POSIX-session/ASID equivalence is guessed.
+A kernel `TASK_AUDIT_TOKEN` self observation must match the expected owner epoch
+before mutation. These consistency observations do not replace external birth,
+transport, startup or custody authentication. Incompatible owner context stops
+callbacks and retains uncertainty.
+
+The adapter makes at most one `proc_signal_with_audittoken(..., SIGKILL)` call,
+never `kill(pid, ...)`, a group signal or token/PID reacquisition fallback. The
+API's return is an errno **value**: result0 succeeds even if observed ambient
+errno is33; both are retained independently. Stale/denied/other positive errors
+and incompatible negative results remain failures, not child-terminal facts.
+The native state and core each consume their attempt, including validation loss.
+
+A separate real native compatibility fixture already established the selected
+API's stale-epoch ESRCH, current handled signal despite ambient errno33 and
+current owned SIGKILL/positive wait on its observed Darwin target. That retained
+fixture proof is not an execution of this adapter or the complete controller,
+not an authenticated future transport and not a P or outer-settlement pass.
+
+Reap is allowed only after an actual abort signal attempt and intact owner
+custody. It polls only the direct child with WNOHANG, at most64 calls. ESRCH is
 retained, not interpreted as terminal. ECHILD, unexpected PID, stopped/continued
 status, missing status or owner mismatch latches lost custody and stops native
-callbacks. No signal/group fallback or repeated kill is available. Only a valid
-direct-child terminal wait consumes the PID slot; later signals are forbidden,
-including when an additional diagnostic remains uncertain. Restoring parent
-signal state is deferred until child reaping or a known pre-spawn failure.
-An unresolved context cannot be silently destroyed or reset.
-The internal lost-custody guard also covers unproved/ambiguous status and exhausted
-bounds; it does not prove that an external actor reaped, reparented or owns a child.
+callbacks. Only a valid direct-child terminal wait consumes the PID slot; later
+signals are forbidden, including when another diagnostic remains uncertain.
+Restoring parent signal state is deferred until child reaping or a known
+pre-spawn failure. The internal lost-custody guard covers unproved/ambiguous
+status and exhausted bounds; it does not prove an external actor's custody.
 
 ## Diagnostics and proof
 
 Snapshots retain immutable first failure, first rejected candidate, accepted
 candidate, setup/spawn/abort records, first wait, first wait failure, terminal and
-restore separately. Thus a later ECHILD or restore failure cannot disappear behind
+restore separately, including exact signal-call presence, errno-value result and
+raw ambient errno. Thus a later ECHILD or restore failure cannot disappear behind
 an earlier mapping rejection. A native-call presence tag distinguishes native
 result0/errno0 from a logical refusal with no native call. Snapshots copy fixed
 bounded data; file-actions and spawn-attribute destruction each have independent
@@ -104,7 +139,9 @@ another candidate, backend or cleanup result. Cleanup facts are not settlement.
 `launch_owner_unit_fixture.c` links only `native_launch_owner.c` and fake callbacks.
 It does not link or execute `native_launch_owner_os.c`. Tests cover order, supplied
 join/refusal, distinct identities, plan bounds, partial effects, diagnostic
-retention, terminal preservation, lost-custody stop and poll bounds. Failed fake
+retention, missing/mismatched/wrong-epoch inputs, stale/denied positive errors,
+result0 with ambient errno33, no-repeat/lost-context stops, terminal preservation
+and poll bounds. Failed fake
 contexts intentionally remain retained until fixture exit; no real child exists.
 Native adapter compilation proves SDK compatibility, not host execution.
 

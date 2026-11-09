@@ -173,20 +173,40 @@ int lo_release(struct lo_context *c) {
     struct lo_call call={.adapter_error=(uint32_t)refusal,.stage=LO_RELEASE};
     return fail(c,refusal,&call); /* No signal/override. */
 }
-int lo_abort(struct lo_context *c) {
+static int abort_epoch_valid(const struct lo_context *c, const struct mf_process *p) {
+    return p && process_valid(p) && p->pid==c->retained.child_pid &&
+        p->ppid==c->owner.pid && p->original_ppid==c->owner.pid &&
+        p->parent_pid==c->owner.pid && p->parent_pidversion==c->owner.pidversion &&
+        !memcmp(p->parent_audit,c->owner.audit,32) &&
+        (p->birth_seconds>c->owner.birth_seconds ||
+         (p->birth_seconds==c->owner.birth_seconds &&
+          p->birth_microseconds>=c->owner.birth_microseconds));
+}
+int lo_abort(struct lo_context *c, const struct mf_process *expected) {
     if (!c) return LO_INVALID;
     if (c->retained.phase==LO_REAPED) return LO_ORDER;
     if (c->retained.phase!=LO_HELD || !c->retained.child_pid || c->retained.custody_lost ||
         c->retained.abort_attempted) return LO_CUSTODY_LOST;
     c->retained.abort_attempted=1;
-    struct lo_call call={0}; c->io.abort_child(c->io.user,c->owner.pid,c->retained.child_pid,&call);
+    struct lo_call call={.stage=LO_ABORT_INPUT};
+    if (expected) { c->retained.abort_epoch=*expected; c->retained.abort_epoch_present=1; }
+    if (!abort_epoch_valid(c,expected)) {
+        call.adapter_error=LO_MAPPING; c->retained.abort_call=call; c->retained.cleanup=call;
+        return fail(c,LO_MAPPING,&call); /* No callback or invented missing-child cleanup. */
+    }
+    c->io.abort_child(c->io.user,&c->owner,&c->retained.abort_epoch,&call);
     c->retained.abort_call=call;
     c->retained.cleanup=call;
-    if (call.owner_pid!=c->owner.pid) c->retained.custody_lost=1;
-    if (!call.native_call_present || call.adapter_error || call.native_errno || call.owner_pid!=c->owner.pid ||
-        call.result!=0) return fail(c,LO_NATIVE,&call);
-    return LO_OK; /* A signal result is never a terminal/reap fact. */
+    int compatible=call.native_call_present && call.signal_call_present &&
+        call.owner_pid==c->owner.pid && call.stage==LO_ABORT_SIGNAL &&
+        call.result==call.signal_result && call.native_errno==call.signal_errno && call.signal_result>=0;
+    if (!compatible || call.adapter_error==LO_OWNER_CHANGED || call.adapter_error==LO_CUSTODY_LOST)
+        c->retained.custody_lost=1;
+    if (!compatible || call.adapter_error || call.signal_result!=0)
+        return fail(c,call.adapter_error==LO_MAPPING ? LO_MAPPING : LO_NATIVE,&call);
+    return LO_OK; /* API result0 is success even with ambient errno33. Not a terminal. */
 }
+
 static int terminal(int s) {
     if (s<0 || s>0xffff) return 0;
     unsigned signal=(unsigned)s&127;
@@ -194,7 +214,8 @@ static int terminal(int s) {
 }
 int lo_reap(struct lo_context *c) {
     if (!c) return LO_INVALID;
-    if (c->retained.phase!=LO_HELD || !c->retained.abort_attempted || c->retained.custody_lost) return LO_ORDER;
+    if (c->retained.phase!=LO_HELD || !c->retained.abort_attempted || !c->retained.abort_call.signal_call_present ||
+        c->retained.custody_lost) return LO_ORDER;
     if (c->retained.wait_calls==LO_WAIT_LIMIT) {
         c->retained.wait_bound_reached=1; c->retained.custody_lost=1;
         return fail(c,LO_BOUND,NULL);
