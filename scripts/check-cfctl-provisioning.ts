@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
+import { inheritedBuildStdio } from "./inherited-build-stdio";
 import { isSenderMode, senderModeOrDefault, type SenderMode } from "./sender-mode";
 import {
   CFCTL_COMMAND_CONTRACT_VERSION,
@@ -125,7 +126,7 @@ if (failures.length === 0) {
 if (args.includes("--installed") && failures.length === 0) {
   for (const contract of installedReadContracts) {
     const call = spawnSync(process.env.CFCTL_BIN ?? "cfctl", ["catalog", "show", contract.id, "--json"], {
-      cwd: root, env: process.env, encoding: "utf8", timeout: 10_000,
+      cwd: root, env: process.env, encoding: "utf8", timeout: 10_000, stdio: inheritedBuildStdio(),
     });
     if (call.status !== 0) {
       failures.push(`${contract.id}: catalog discovery failed; inspect cfctl catalog show and guide`);

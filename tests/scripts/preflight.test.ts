@@ -48,7 +48,7 @@ describe("production preflight", () => {
     } finally {
       topology.cleanup();
     }
-  });
+  }, copiedSource ? 600_000 : 30_000);
 
   test("rejects a placeholder in the selected production config", () => {
     const topology = writeProductionTopology({ routerPlaceholder: true });

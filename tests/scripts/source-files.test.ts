@@ -10,6 +10,7 @@ import { deploymentArtifactSha256 } from "../../scripts/worker-runtime-provenanc
 import { wranglerArtifactContainmentFailure } from "../../scripts/wrangler-config";
 import { inheritedBuildStdio } from "../../scripts/inherited-build-stdio";
 import { sourceTestFixture } from "./source-test-fixture";
+import { policyCheckArguments } from "../../scripts/preflight";
 
 const repo = resolve(import.meta.dir, "../..");
 const keys = ["MAILDESK_SOURCE_EXPORT_MANIFEST", "MAILDESK_SOURCE_EXPORT_SHA256", "MAILDESK_SOURCE_QUALIFICATION",
@@ -51,6 +52,15 @@ print(json.dumps({'root':m['source_root'],'manifest':m['manifest'],'digest':dige
 }
 
 describe("prospective source consumers", () => {
+  test("ordinary policy argv stays unchanged and only verified exports select locked offline inputs", () => {
+    const ordinary = ["run", "--quiet", "--package", "maildesk-router", "--bin", "maildesk-policy-check", "--", "config/policy.example.json"];
+    expect(policyCheckArguments(repo, "config/policy.example.json", {})).toEqual(ordinary);
+    withExport(root => {
+      expect(policyCheckArguments(root, "config/policy.example.json")).toEqual(["run", "--locked", "--offline", ...ordinary.slice(1)]);
+      process.env.MAILDESK_SOURCE_EXPORT_SHA256 = "0".repeat(64);
+      expect(() => policyCheckArguments(root, "config/policy.example.json")).toThrow("verification failed");
+    });
+  });
   test("reads exported candidate and tracked inventory without .git", () => withExport(root => {
     expect(collectGitCandidate(root).candidate.head).toBe("d".repeat(40));
     expect(sourceFiles(root, ["scripts"])).toEqual(["scripts/prospective_source.py"]);

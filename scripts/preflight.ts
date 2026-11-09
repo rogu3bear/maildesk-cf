@@ -2,6 +2,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { inheritedBuildStdio } from "./inherited-build-stdio";
+import { exportObservation } from "./source-files";
 import { loadEnvFile } from "./env-file";
 import { cfctlAccountTarget, cfctlExecutable, managedProfileHealthy } from "./cfctl-profile-contract";
 import { canonicalWorkerConfigFailure, isRepositoryRelativePath } from "./wrangler-config";
@@ -14,6 +15,13 @@ import {
 } from "./sender-mode";
 
 type Mode = "template" | "production";
+
+/** Ordinary callers keep their command; verified exports use locked offline inputs. */
+export function policyCheckArguments(root: string, path: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const exported = exportObservation(root, env);
+  return ["run", ...(exported ? ["--locked", "--offline"] : []), "--quiet", "--package", "maildesk-router",
+    "--bin", "maildesk-policy-check", "--", path];
+}
 
 interface DesiredState {
   project?: {
@@ -105,7 +113,7 @@ if (mode === "production") {
   const cfctlDoctor = readCfctlDoctor();
   checkCfctlDoctor(cfctlDoctor);
   const compatibility = spawnSync("bun", ["run", "scripts/check-cfctl-provisioning.ts", "--installed", "--desired-state", desiredStatePath, "--json"], {
-    cwd: root, env: process.env, encoding: "utf8", timeout: 60_000,
+    cwd: root, env: process.env, encoding: "utf8", timeout: 60_000, stdio: inheritedBuildStdio(),
   });
   if (compatibility.status !== 0) failures.push(
     `installed cfctl read contract is incompatible: ${compatibility.stderr.trim() || "run bun run check:cfctl-provisioning -- --installed"}`,
@@ -155,7 +163,7 @@ function checkFile(path: string) {
 }
 
 function checkCommand(command: string, args: string[], required: boolean) {
-  const result = spawnSync(command, args, { cwd: root, encoding: "utf8", env: process.env });
+  const result = spawnSync(command, args, { cwd: root, encoding: "utf8", env: process.env, stdio: inheritedBuildStdio() });
   if (result.status === 0) return;
 
   const message = `command unavailable or failing: ${command}`;
@@ -166,7 +174,7 @@ function checkCommand(command: string, args: string[], required: boolean) {
 function checkPolicy(path: string) {
   const result = spawnSync(
     "cargo",
-    ["run", "--quiet", "--package", "maildesk-router", "--bin", "maildesk-policy-check", "--", path],
+    policyCheckArguments(root, path),
     { cwd: root, encoding: "utf8", env: process.env, stdio: inheritedBuildStdio() },
   );
   if (result.status === 0) return;
@@ -181,6 +189,7 @@ function checkRelayTopology(desiredStatePath: string) {
     cwd: root,
     encoding: "utf8",
     env: process.env,
+    stdio: inheritedBuildStdio(),
   });
   if (result.status === 0) return;
   failures.push(`relay topology validation failed: ${result.stderr.trim() || result.stdout.trim()}`);
@@ -535,7 +544,7 @@ function readCfctlDoctor(): CfctlDoctorSummary | null {
   const account = cfctlAccountTarget(desiredState?.project);
   if (!profile || !isUsableValue(profile) || typeof account !== "string") return { healthy: false };
   const invoke = (args: string[]): unknown => {
-    const result = spawnSync(command, [...args, "--json"], { cwd: root, encoding: "utf8", env: process.env });
+    const result = spawnSync(command, [...args, "--json"], { cwd: root, encoding: "utf8", env: process.env, stdio: inheritedBuildStdio() });
     if (result.status !== 0) return null;
     try { return JSON.parse(result.stdout); } catch { return null; }
   };

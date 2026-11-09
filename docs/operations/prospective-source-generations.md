@@ -142,6 +142,14 @@ original inherited descriptors, offline tool/dependency inputs and additive
 growth. Canonical Cargo-root policy remains independently binding. No compiler
 retry, network dependency fetch or whole ordinary-CI pass is supplied here.
 
+The policy call now adds `--locked --offline` only after the existing verified
+export observation succeeds (including its bound mutable test-copy context).
+Ordinary argv and defaults are unchanged; malformed/missing export inputs
+refuse. The actual preflight version/topology/catalog children forward the
+original descriptor numbers too. Its one selected copied-source positive test
+has a finite ten-minute cold-build budget; ordinary and other test budgets and
+assertions stay unchanged. No compiler was run by the source-only flag tests.
+
 Under a real inherited lease, `capture(..., pass_fds=original_numbers)` forwards
 those exact descriptors through local inheritance validation and Git reads. No
 FD is reopened, duplicated or reconstructed. Missing/invalid original capability

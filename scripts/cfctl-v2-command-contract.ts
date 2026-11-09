@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { inheritedBuildStdio } from "./inherited-build-stdio";
 
 export const CFCTL_COMMAND_CONTRACT_VERSION = 2 as const;
 export const SENDER_DOMAIN_CREATE_CAPABILITY =
@@ -365,7 +366,7 @@ export function incompatibleMaildeskAccess(operation: ReturnType<typeof maildesk
 export function discoverMaildeskAccess(installed: boolean) {
   const failures: string[] = [];
   if (installed) for (const operation of maildeskAccessOperations()) {
-    const result = spawnSync(process.env.CFCTL_BIN ?? "cfctl", ["catalog", "show", operation.capability_id, "--json"], { encoding: "utf8", timeout: 10_000 });
+    const result = spawnSync(process.env.CFCTL_BIN ?? "cfctl", ["catalog", "show", operation.capability_id, "--json"], { encoding: "utf8", timeout: 10_000, stdio: inheritedBuildStdio() });
     if (result.status !== 0) { failures.push(`${operation.capability_id}: catalog unavailable; inspect cfctl guide`); continue; }
     try {
       const error = incompatibleMaildeskAccess(operation, JSON.parse(result.stdout));

@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
+import { inheritedBuildStdio } from "../../scripts/inherited-build-stdio";
 import { incompatibleMaildeskRead, maildeskPrivateReadContracts, maildeskReadContracts } from "../../scripts/cfctl-v2-command-contract";
 
 setDefaultTimeout(30_000);
@@ -51,7 +52,7 @@ test("installed check discovers actual required catalog IDs without reads, plans
       writeFileSync(binary, `#!/bin/sh\ncase "$*" in\n${cases}\n*) exit 90 ;;\nesac\n`);
       chmodSync(binary, 0o700);
       const result = spawnSync("bun", ["run", "scripts/check-cfctl-provisioning.ts", "--installed", "--desired-state", "config/desired-state.example.json", "--json"], {
-        cwd: resolve(import.meta.dir, "../.."), encoding: "utf8", env: { ...process.env, CFCTL_BIN: binary },
+        cwd: resolve(import.meta.dir, "../.."), encoding: "utf8", env: { ...process.env, CFCTL_BIN: binary }, stdio: inheritedBuildStdio(),
       });
       expect(result.status).toBe(mode === "supported" ? 0 : 1);
       if (mode === "supported") {
@@ -145,7 +146,7 @@ test("explicit Access discovery clears only catalog dependency and never creates
       writeFileSync(binary, `#!/bin/sh\ncase "$*" in\n${cases}\n*) exit 90 ;;\nesac\n`);
       chmodSync(binary, 0o700);
       const env = { ...process.env, CFCTL_BIN: binary };
-      const result = spawnSync("bun", ["run", "scripts/compile-dark-plan.ts", "--installed-access"], { cwd: resolve(import.meta.dir, "../.."), encoding: "utf8", env });
+      const result = spawnSync("bun", ["run", "scripts/compile-dark-plan.ts", "--installed-access"], { cwd: resolve(import.meta.dir, "../.."), encoding: "utf8", env, stdio: inheritedBuildStdio() });
       expect(result.status).toBe(0);
       const plan = JSON.parse(result.stdout);
       expect(plan.access_capability_contract.catalog_admission.status).toBe(supported ? "compatible" : "incompatible");
@@ -153,7 +154,7 @@ test("explicit Access discovery clears only catalog dependency and never creates
       expect(plan.operation_ids_created).toBe(false);
       expect(plan.performed).toBe(false);
       if (!supported) expect(plan.plan_ready).toBe(false);
-      const provisioning = spawnSync("bun", ["run", "scripts/check-cfctl-provisioning.ts", "--installed-access", "--json"], { cwd: resolve(import.meta.dir, "../.."), encoding: "utf8", env });
+      const provisioning = spawnSync("bun", ["run", "scripts/check-cfctl-provisioning.ts", "--installed-access", "--json"], { cwd: resolve(import.meta.dir, "../.."), encoding: "utf8", env, stdio: inheritedBuildStdio() });
       expect(provisioning.status).toBe(supported ? 0 : 1);
       if (supported) expect(JSON.parse(provisioning.stdout).status.live_mutation_ready).toBe(false);
     } finally { rmSync(dir, { recursive: true, force: true }); }
