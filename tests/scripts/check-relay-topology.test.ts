@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { spawnSync } from "node:child_process";
+import { sourceTestFixture } from "./source-test-fixture";
 
-const root = resolve(import.meta.dir, "../..");
+const { root, spawnSync } = sourceTestFixture(resolve(import.meta.dir, "../.."), "relay-topology");
 
 describe("relay deployment topology", () => {
   test("keeps router, outbound, and routing-health bindings least privileged", () => {

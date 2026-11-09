@@ -7,19 +7,25 @@ import { canonicalCargoEnvironment } from "../../scripts/build-root";
 const root = resolve(import.meta.dir, "../..");
 
 test("canonical build environment preserves host reservations and separates final products", () => {
+  const root = mkdtempSync(join(tmpdir(), "maildesk-default-root-"));
+  try {
   const env = canonicalCargoEnvironment(root, { DISK_GUARD_RESERVATION: "opaque inherited token", OTHER: "retained" });
   expect(env.CARGO_TARGET_DIR).toBe(join(root, "target"));
   expect(env.DISK_GUARD_RESERVATION).toBe("opaque inherited token");
   expect(env.OTHER).toBe("retained");
   expect(canonicalCargoEnvironment(root, { CARGO_TARGET_DIR: "target" }).CARGO_TARGET_DIR).toBe(join(root, "target"));
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("conflicting target or intermediate environment roots refuse instead of being overwritten", () => {
+  const root = mkdtempSync(join(tmpdir(), "maildesk-default-conflicts-"));
+  try {
   for (const key of ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"]) {
     for (const value of ["target/front", "../other-target", ""]) {
       expect(() => canonicalCargoEnvironment(root, { [key]: value })).toThrow("different compiler root");
     }
   }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("a target symlink cannot redirect an entrypoint to another output envelope", () => {

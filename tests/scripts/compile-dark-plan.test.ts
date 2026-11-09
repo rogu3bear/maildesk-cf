@@ -3,9 +3,9 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
+import { sourceTestFixture } from "./source-test-fixture";
 
-const root = resolve(import.meta.dir, "../..");
+const { root, spawnSync } = sourceTestFixture(resolve(import.meta.dir, "../.."), "compile-dark-plan");
 
 describe("dark deployment blueprint", () => {
   test("enumerates isolated resources and never creates operation authority", () => {

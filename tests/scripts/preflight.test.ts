@@ -6,10 +6,11 @@ import { spawnSync as spawnChild } from "node:child_process";
 import { inheritedBuildStdio } from "../../scripts/inherited-build-stdio";
 import { maildeskPrivateReadContracts, maildeskReadContracts } from "../../scripts/cfctl-v2-command-contract";
 import { loadEnvFile } from "../../scripts/env-file";
+import { sourceTestFixture } from "./source-test-fixture";
 
-const root = resolve(import.meta.dir, "../..");
+const { root, spawnSync: fixtureSpawn, copied: copiedSource } = sourceTestFixture(resolve(import.meta.dir, "../.."), "preflight");
 const spawnSync: typeof spawnChild = ((command: string, args: string[], options: any) =>
-  spawnChild(command, args, { ...options, stdio: inheritedBuildStdio() })) as typeof spawnChild;
+  fixtureSpawn(command, args, { ...options, stdio: inheritedBuildStdio() })) as typeof spawnChild;
 
 setDefaultTimeout(30_000);
 
@@ -361,7 +362,7 @@ describe("production preflight", () => {
   test("rejects a repo-local env symlink whose target escapes the repository", () => {
     const externalDir = mkdtempSync(join(tmpdir(), "maildesk-external-env-"));
     const externalFile = join(externalDir, ".dev.vars");
-    const varDir = resolve(root, "var");
+    const varDir = resolve(root, copiedSource ? "config/fixture-env" : "var");
     mkdirSync(varDir, { recursive: true });
     const localDir = mkdtempSync(join(varDir, "env-symlink-"));
     const localLink = join(localDir, ".dev.vars");
@@ -407,7 +408,7 @@ describe("production preflight", () => {
   });
 
   test("accepts a repo-local env symlink whose canonical target stays in the repository", () => {
-    const varDir = resolve(root, "var");
+    const varDir = resolve(root, copiedSource ? "config/fixture-env" : "var");
     mkdirSync(varDir, { recursive: true });
     const localDir = mkdtempSync(join(varDir, "env-symlink-internal-"));
     const localTarget = join(localDir, "environment.vars");

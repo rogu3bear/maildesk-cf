@@ -4,12 +4,16 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import {
-  wranglerArtifactContainmentFailure,
+  wranglerArtifactContainmentFailure as containmentFailure,
   wranglerBuildCommandFailure,
 } from "../../scripts/wrangler-config";
 import { isRepositoryRelativePath } from "../../scripts/wrangler-config";
 
 const root = resolve(import.meta.dir, "../..");
+// Independent ordinary containment fixtures must not inherit another source
+// export's identity; mapped behavior has its own exact-target component cases.
+const wranglerArtifactContainmentFailure = (...args: Parameters<typeof containmentFailure>) =>
+  containmentFailure(args[0], args[1], args[2], args[3], {});
 
 describe("cfctl provisioning contract check", () => {
   test("reports the template desired state as a non-performing cfctl v2 handoff", () => {

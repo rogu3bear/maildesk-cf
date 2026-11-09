@@ -1,6 +1,7 @@
 import { buildWorkerUploadManifest } from "../../scripts/worker-upload-manifest";
 import { digest } from "../../scripts/worker-module-proof";
 import { describe, expect, test } from "bun:test";
+import { collectGitCandidate } from "../../scripts/git-candidate";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1735,10 +1736,7 @@ function createCoverageFixture(dir: string) {
 }
 
 function workerRuntimeFixtureEnv(): Record<string, string> {
-  const head = spawnSync("git", ["rev-parse", "HEAD"], {
-    cwd: root,
-    encoding: "utf8",
-  }).stdout.trim();
+  const head = collectGitCandidate(root).candidate.head;
   return {
     MAILDESK_TEST_HEAD: head,
     MAILDESK_TEST_ROUTER_ARTIFACT: deploymentArtifactSha256(root, "wrangler.mail-router.toml"),

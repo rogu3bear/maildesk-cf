@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { spawnSync } from "node:child_process";
+import { sourceFiles } from "../../scripts/source-files";
 
 const root = resolve(import.meta.dir, "../..");
 const forbiddenExecutable = [
@@ -95,12 +95,7 @@ function senderDomainPlanV2(operationId: string) {
 }
 
 function trackedFiles(prefixes: string[]): string[] {
-  const result = spawnSync("git", ["ls-files", "--", ...prefixes], {
-    cwd: root,
-    encoding: "utf8",
-  });
-  if (result.status !== 0) throw new Error(result.stderr || "git ls-files failed");
-  return result.stdout.split("\n").filter((path) => path && existsSync(resolve(root, path)));
+  return sourceFiles(root, prefixes).filter(path => existsSync(resolve(root, path)));
 }
 
 function forbiddenMatches(paths: string[], codeBlocksOnly: boolean): string[] {

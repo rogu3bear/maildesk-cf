@@ -44,18 +44,24 @@ echo "== personal data scan"
 # suppresses only paths deleted by the current diff; matching content still
 # fails the gate. Local strategy files are excluded via pathspec; tracked
 # AGENTS.md is part of the public scrub boundary.
+scan_files="$(mktemp)"
+# Resolve inventory separately: a Git/export failure must not be swallowed by
+# grep's expected no-match exit. Keep ordinary tracked+untracked scan semantics.
+if ! bun "$ROOT_DIR/scripts/source-files.ts" --template-scan > "$scan_files"; then
+  rm -f "$scan_files"
+  echo 'template source inventory unavailable' >&2
+  exit 1
+fi
 scan_output="$(
-  git -C "${ROOT_DIR}" ls-files -z --cached --others --exclude-standard \
-    ':!:CLAUDE.md' ':!:NORTH_STAR.md' ':!:ANCHOR.md' \
-    ':!:Cargo.lock' ':!:scripts/check-template.sh' \
-  | xargs -0 grep --no-messages -InE \
+  xargs -0 grep --no-messages -InE \
       -e '/Users/' \
       -e 'CLOUDFLARE_ACCOUNT_ID=[A-Za-z0-9]' \
       -e 'CLOUDFLARE_API_TOKEN=[A-Za-z0-9]' \
       -e 'mlnavigator\.com' \
       -e 'windowdrop\.pro' \
-    || true
+    < "$scan_files" || true
 )"
+rm -f "$scan_files"
 if [[ -n "${scan_output}" ]]; then
   echo "${scan_output}"
   echo "personal or production-specific data found" >&2

@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { exportObservation, requireGitRoot } from "./source-files";
+import { inheritedBuildStdio } from "./inherited-build-stdio";
 
 const GIT_ID = /^[a-f0-9]{40}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -16,7 +18,9 @@ export interface GitCandidateBinding {
 }
 
 export function collectGitCandidate(root: string): GitCandidateBinding {
-  const candidate = {
+  const exported = exportObservation(root);
+  if (!exported) requireGitRoot(root);
+  const candidate = exported?.candidate ?? {
     head: git(root, ["rev-parse", "HEAD"]),
     tree: git(root, ["rev-parse", "HEAD^{tree}"]),
     dirty: git(root, ["status", "--porcelain=v1", "--untracked-files=all"]).length > 0,
@@ -59,7 +63,7 @@ export function candidateSha256(candidate: GitCandidate): string {
 }
 
 function git(root: string, args: string[]): string {
-  const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+  const result = spawnSync("git", args, { cwd: root, encoding: "utf8", stdio: inheritedBuildStdio() });
   if (result.status !== 0) throw new Error("git candidate identity is unavailable");
   const value = result.stdout.trim();
   if (args[0] === "rev-parse" && !GIT_ID.test(value)) {

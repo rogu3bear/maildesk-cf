@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
+import { collectGitCandidate } from "./git-candidate";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
 import { maildeskAccessOperations, discoverMaildeskAccess } from "./cfctl-v2-command-contract";
 import { isRepositoryRelativePath } from "./wrangler-config";
 
@@ -48,9 +48,7 @@ assertExactObjectKeys(desired as unknown as Record<string, unknown>, "desired st
 assertAccessDesiredState(desired.access);
 assertDarkActivation(desired.operator_delivery);
 assertDarkWorkerConfigs(desired);
-const head = git("rev-parse", "HEAD");
-const tree = git("rev-parse", "HEAD^{tree}");
-const dirty = git("status", "--porcelain").length > 0;
+const { head, tree, dirty } = collectGitCandidate(root).candidate;
 const accessCatalog = discoverMaildeskAccess(process.argv.includes("--installed-access"));
 const accessContract = accessCapabilityDependency();
 const externalDependencies = accessCatalog.status === "compatible" ? [] : [accessContract];
@@ -611,12 +609,6 @@ function record(value: unknown, label: string): Record<string, unknown> {
 
 function shaFile(path: string): string {
   return createHash("sha256").update(readFileSync(resolve(root, path))).digest("hex");
-}
-
-function git(...args: string[]): string {
-  const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
-  if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed`);
-  return result.stdout.trim();
 }
 
 function detail(error: unknown): string {
