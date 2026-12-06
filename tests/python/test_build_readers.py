@@ -42,6 +42,55 @@ class ReaderCoverageTests(unittest.TestCase):
     def test_complete_filesystem_record(self):
         self.assertEqual(self.observe()["status"], "QUALIFIED_NO_CONSUMERS")
 
+    def test_complete_fileports_keep_full_identity_and_annotations(self):
+        port = FILE.replace("f3", "ffp.")
+        other = port.replace("/unrelated", "/other (fileport=0x123)")
+        rows = readers.parse_records(HEADER + port + other)
+        self.assertEqual([(r["f"], r["D"], r["i"], r["n"]) for r in rows],
+                         [("fp.", "123", "45", "/unrelated"),
+                          ("fp.", "123", "45", "/other (fileport=0x123)")])
+        self.assertEqual(self.observe(HEADER + port + other)["files"], 2)
+
+    def test_fileports_reject_incomplete_opaque_and_unknown_records(self):
+        port = FILE.replace("f3", "ffp.")
+        cases = [port.replace(field, "") for field in ("tREG\n", "D123\n", "i45\n", "n/unrelated\n")]
+        cases += [port.replace("i45", "i0"), port.replace("D123", "D0"),
+                  port.replace("n/unrelated", "nrelative"),
+                  port.replace("n/unrelated", "n/opaque (Permission denied)"),
+                  port.replace("tREG", "tunknown"), port + "xopaque\n",
+                  port.replace("ffp.", "ffp"), port.replace("ffp.", "ffpX"),
+                  port.replace("ffp.", "fNOFD"), port + port,
+                  port + FILE[:-1]]
+        for kind in readers.NON_FILESYSTEM_TYPES:
+            cases.append("ffp.\nt" + kind + "\nn\n")
+        for text in cases:
+            with self.subTest(text=text), self.assertRaises(readers.CoverageError):
+                self.observe(HEADER + text)
+
+    def test_fileport_target_paths_and_hardlinks_remain_consumers(self):
+        port = FILE.replace("f3", "ffp.")
+        for text, files in [(port.replace("/unrelated", str(self.root / "file")), {}),
+                            (port, {"file": {"device": 0x123, "inode": 45}})]:
+            with self.subTest(text=text), mock.patch.object(readers.subprocess, "run", return_value=
+                    subprocess.CompletedProcess([], 0, HEADER + text, "")), mock.patch.object(
+                        readers, "darwin_mounts", return_value=[]):
+                with self.assertRaisesRegex(RuntimeError, "hardlink consumer"):
+                    cache.open_users(self.root, files)
+
+    def test_annotated_fileport_to_root_directory_remains_a_consumer(self):
+        info = self.root.stat()
+        port = ("ffp.\ntDIR\nD" + format(info.st_dev, "x") + "\ni" + str(info.st_ino) +
+                "\nn" + str(self.root) + " (fileport=0x123)\n")
+        with self.assertRaisesRegex(RuntimeError, "hardlink consumer"):
+            self.observe(HEADER + port)
+
+    def test_fileport_does_not_relax_exit_status_or_warning_coverage(self):
+        port = FILE.replace("f3", "ffp.")
+        for code, warning in [(1, ""), (0, "permission denied\n"),
+                              (0, WARNING + "unclassified coverage warning\n")]:
+            with self.subTest(code=code, warning=warning), self.assertRaises(readers.CoverageError):
+                self.observe(HEADER + port, warning, code)
+
     def test_supported_nonfilesystem_types_do_not_require_inode(self):
         names = {"unix": "->0x123", "IPv4": "*:443", "IPv6": "[::1]:443",
                  "PIPE": "", "KQUEUE": "count=0, state=0x8", "NPOLICY": "",
@@ -51,6 +100,66 @@ class ReaderCoverageTests(unittest.TestCase):
         for kind, name in names.items():
             with self.subTest(kind=kind):
                 self.assertEqual(self.observe(HEADER + "f3\nt" + kind + "\nn" + name + "\n")["files"], 1)
+
+    def test_named_fifo_preserves_unknown_device_and_valid_inode(self):
+        fifo = FILE.replace("tREG", "tFIFO").replace("D123\n", "")
+        row = readers.parse_records(HEADER + fifo)[0]
+        self.assertEqual((row["t"], row["i"], row["n"]), ("FIFO", "45", "/unrelated"))
+        self.assertNotIn("D", row)
+        self.assertEqual(self.observe(HEADER + fifo)["device_unknown_fifo_records"], 1)
+
+    def test_incomplete_fifo_and_other_filesystem_records_stay_held(self):
+        fifo = FILE.replace("tREG", "tFIFO").replace("D123\n", "")
+        cases = [fifo.replace("i45\n", ""), fifo.replace("i45", "i0"),
+                 fifo.replace("i45", "iunknown"), fifo.replace("f3", "ffp."),
+                 fifo.replace("f3", "fNOFD"), fifo.replace("/unrelated", "relative"),
+                 fifo.replace("/unrelated", "/a/../unrelated"),
+                 fifo.replace("/unrelated", "/a//unrelated"),
+                 fifo.replace("/unrelated", "//unrelated"),
+                 fifo.replace("/unrelated", "/opaque (Permission denied)"),
+                 fifo.replace("/unrelated", "/opaque\tname"), fifo + "xopaque\n",
+                 fifo.replace("tFIFO", "tREG"), fifo.replace("tFIFO", "tDIR"),
+                 fifo.replace("tFIFO", "tLINK"), fifo.replace("tFIFO", "tunknown"),
+                 fifo.replace("i45\n", "D0\ni45\n"),
+                 fifo.replace("i45\n", "Dinvalid\ni45\n")]
+        for text in cases:
+            with self.subTest(text=text), self.assertRaises(readers.CoverageError):
+                self.observe(HEADER + text)
+
+    def test_device_unknown_fifo_blocks_every_target_inode_collision(self):
+        fifo = FILE.replace("tREG", "tFIFO").replace("D123\n", "")
+        # All inventory rows are checked, regardless of device or payload type.
+        for device in (0x123, 0x456):
+            for kind in (0o010000, 0o100000):
+                files = {"retained": {"device": device, "inode": 45, "type": kind}}
+                with self.subTest(device=device, kind=kind), mock.patch.object(readers.subprocess, "run", return_value=
+                        subprocess.CompletedProcess([], 0, HEADER + fifo, "")), mock.patch.object(
+                            readers, "darwin_mounts", return_value=[]):
+                    with self.assertRaisesRegex(RuntimeError, "hardlink consumer"):
+                        cache.open_users(self.root, files)
+
+    def test_device_unknown_fifo_path_under_target_blocks_without_inode_match(self):
+        fifo = FILE.replace("tREG", "tFIFO").replace("D123\n", "").replace(
+            "/unrelated", str(self.root / "retained-pipe"))
+        with self.assertRaisesRegex(RuntimeError, "hardlink consumer"):
+            self.observe(HEADER + fifo)
+
+    def test_complete_fifo_device_remains_exact_and_disjoint_inodes_qualify(self):
+        fifo = FILE.replace("tREG", "tFIFO")
+        files = {"retained": {"device": 0x456, "inode": 45}}
+        for text, expected in [(fifo, 0), (fifo.replace("i45", "i46").replace("D123\n", ""), 1)]:
+            with self.subTest(text=text), mock.patch.object(readers.subprocess, "run", return_value=
+                    subprocess.CompletedProcess([], 0, HEADER + text, "")), mock.patch.object(
+                        readers, "darwin_mounts", return_value=[]):
+                self.assertEqual(cache.open_users(self.root, files)["device_unknown_fifo_records"], expected)
+
+    def test_device_unknown_fifo_does_not_relax_frame_or_warning_coverage(self):
+        fifo = FILE.replace("tREG", "tFIFO").replace("D123\n", "")
+        for text, diagnostic, code in [(HEADER + fifo, "", 1),
+                (HEADER + fifo, "permission denied\n", 0),
+                (HEADER + fifo + FILE[:-1], "", 0), (HEADER + fifo + fifo, "", 0)]:
+            with self.subTest(text=text, diagnostic=diagnostic, code=code), self.assertRaises(readers.CoverageError):
+                self.observe(text, diagnostic, code)
 
     def test_opaque_nonfilesystem_names_refuse(self):
         for kind in readers.NON_FILESYSTEM_TYPES - {"PIPE", "NPOLICY", "NEXUS", "key"}:

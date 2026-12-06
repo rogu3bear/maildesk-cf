@@ -24,6 +24,91 @@ from build_readers import open_users
 LOADER_SHA256 = "8f7343ec66fb6a5d5b00e3120c5762bc91f5c28d4b3730a893ba40e57e26d77f"
 _PROVIDER = None
 MAX_ENTRIES = 100_000
+BOUNDED_SCHEMA = "maildesk-build-cache-retirement/v3"
+PLAN_LIMIT_BYTES = 32_000_000
+DIAGNOSTIC_CHARS = 1024
+
+
+def encoded(value, limit, *, compact=False):
+    """Count the actual ASCII JSON bytes before opening a persistence file."""
+    output = bytearray()
+    options = {"separators": (",", ":")} if compact else {"indent": 2}
+    for chunk in json.JSONEncoder(**options).iterencode(value):
+        raw = chunk.encode("ascii")
+        if len(output) + len(raw) > limit:
+            raise RuntimeError("Transaction persistence byte limit exceeded")
+        output.extend(raw)
+    return bytes(output)
+
+
+def event_bytes(kind, **values):
+    return encoded({"event": kind, **values}, PLAN_LIMIT_BYTES, compact=True) + b"\n"
+
+
+def transaction_reserves(plan):
+    """Reserve every possible event, plus a finite, explicitly bounded receipt.
+
+    Diagnostic strings are capped at 1024 characters, with at most eight causes;
+    256 KiB covers their worst-case JSON escaping and fixed receipt fields.
+    Paths are charged separately, with their full JSON escaping. This bounds
+    serialized bytes, not filesystem allocation or unrelated I/O failures.
+    """
+    journal = len(event_bytes("STARTED", plan_sha256="0" * 64, authorization=plan["authorization"]))
+    for name, row in plan["selected"].items():
+        for key in ("allocated", "nlink"):
+            if type(row[key]) is not int or not 0 <= row[key] < 2 ** 128:
+                raise RuntimeError("Bounded transaction metadata exceeds numeric range")
+        # Allocation may legitimately change on APFS without an identity change.
+        # Charge its full admitted numeric range, not the snapshot measurement.
+        journal += len(event_bytes("UNLINK_INTENT", path=name, sha256=row["sha256"],
+                                   allocated_bytes=2 ** 128 - 1, nlink=row["nlink"]))
+        journal += len(event_bytes("UNLINK_COMPLETE", path=name))
+    journal += len(event_bytes("VERIFIED", status="COMPLETE"))
+    journal += len(event_bytes("STOPPED", status="EFFECT_UNCERTAIN_REQUIRES_RECONCILIATION",
+                               error="\U0010ffff" * DIAGNOSTIC_CHARS))
+    receipt = 256 * 1024 + len(encoded({"removed": list(plan["selected"])}, PLAN_LIMIT_BYTES))
+    return journal, receipt
+
+
+def bounded_measure(root):
+    value = measure(root)
+    keys = ("target_allocated_bytes", "filesystem_free_bytes")
+    if set(value) != set(keys) or any(type(value[k]) is not int or not 0 <= value[k] < 2 ** 128 for k in keys):
+        raise RuntimeError("Bounded transaction measurement exceeds numeric range")
+    return value
+
+
+def diagnostic(error):
+    return str(error)[:DIAGNOSTIC_CHARS]
+
+
+def provider_reason(error):
+    """Copy a finite reason only from the already verified provider's Hold.
+
+    Do not load/query the provider on an error path, parse messages, or promote
+    an arbitrary exception's details into provider evidence.
+    """
+    if _PROVIDER is None:
+        return None
+    api = _PROVIDER[0]
+    hold = getattr(api, "Hold", None)
+    if not isinstance(hold, type) or not issubclass(hold, Exception) or not isinstance(error, hold):
+        return None
+    details = getattr(error, "details", None)
+    code = getattr(error, "code", None)
+    if (type(details) is not dict or type(code) is not str or
+            re.fullmatch(r"PRESERVATION_[A-Z0-9_]{1,48}", code) is None or
+            details.get("schema") != "disk-guard-preservation/v1" or
+            details.get("status") != "HOLD" or details.get("reason") != code):
+        return None
+    return code
+
+
+def save_bytes(path, raw):
+    with Path(path).open("xb") as stream:
+        if stream.write(raw) != len(raw):
+            raise OSError("Incomplete bounded persistence write")
+        stream.flush(); os.fsync(stream.fileno())
 
 
 def sha(path):
@@ -156,6 +241,21 @@ def protected(name, paths):
     return any(name == p or Path(name).is_relative_to(p) for p in paths)
 
 
+def prepared_protection(paths):
+    """Index lexical keep paths once; query a name and its lexical ancestors.
+
+    Path normalization, anchors, component boundaries and literal '..' keep the
+    same meaning as protected(). No resolve/stat or filesystem access occurs.
+    """
+    kept = frozenset(Path(p) for p in paths)
+
+    def contains(name):
+        path = Path(name)
+        return path in kept or any(parent in kept for parent in path.parents)
+
+    return contains
+
+
 def stable_rows(rows):
     # APFS may change block allocation without changing content or identity.
     # Allocation is a measurement, not an integrity field.
@@ -204,13 +304,14 @@ def select_payload(root, files, keep, workspace=()):
     Workspace codegen objects/unhashed products also require native metadata.
     Delivered products, signed binaries, locks and unknown formats retain.
     """
+    is_protected = prepared_protection(keep)
     selected, controls, reasons, unit_controls = {}, {}, collections.Counter(), {}
     groups = collections.defaultdict(list)
     for name, row in files.items():
         groups[(row["device"], row["inode"])].append(name)
         path = root / name
         parts = Path(name).parts
-        if protected(name, keep) or row["type"] != stat.S_IFREG:
+        if is_protected(name) or row["type"] != stat.S_IFREG:
             reasons["protected_or_nonregular"] += 1
             continue
         match = re.fullmatch(r"(?:lib)?([A-Za-z0-9_]+)-([a-f0-9]{16})(?:\.[A-Za-z0-9_.]+)?", path.name)
@@ -303,7 +404,7 @@ def select_payload(root, files, keep, workspace=()):
             continue
         for path in paths:
             name = str(path.relative_to(root)); row = files[name]
-            if row["type"] == stat.S_IFREG and row["nlink"] == 1 and not protected(name, keep):
+            if row["type"] == stat.S_IFREG and row["nlink"] == 1 and not is_protected(name):
                 selected[name] = {**row, "kind": "cargo_dependency_metadata", "sha256": sha(path)}
     return selected, controls, dict(reasons)
 
@@ -344,12 +445,40 @@ def bindings(repo, policy, keep):
     return root
 
 
+def external_file_sha(path, before):
+    """Hash a retained regular product without following a replaced alias."""
+    def identity(value):
+        return (value.st_dev, value.st_ino, value.st_mode, value.st_size,
+                value.st_mtime_ns, value.st_ctime_ns, value.st_nlink)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode) or identity(opened) != identity(before):
+            raise RuntimeError("External product changed before hashing")
+        digest = hashlib.sha256()
+        for block in iter(lambda: os.read(fd, 1024 * 1024), b""):
+            digest.update(block)
+        if identity(os.fstat(fd)) != identity(opened) or identity(path.lstat()) != identity(opened):
+            raise RuntimeError("External product changed while hashing")
+        return digest.hexdigest()
+    finally:
+        os.close(fd)
+
+
 def external_products(repo):
     result = {}
-    for directory in (repo / "build", repo / "generated"):
-        if directory.exists():
-            files, _ = inventory(directory)
-            result.update({str(directory / n): h for n, h in contents(directory, files).items()})
+    for path in (repo / "build", repo / "generated"):
+        try:
+            before = path.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISDIR(before.st_mode):
+            files, _ = inventory(path)
+            result.update({str(path / n): h for n, h in contents(path, files).items()})
+        elif stat.S_ISREG(before.st_mode):
+            result[str(path)] = external_file_sha(path, before)
+        else:
+            raise RuntimeError("External build/generated product is an alias or special file")
     return result
 
 
@@ -361,7 +490,10 @@ def exclusion(repo, root, policy, released, controls, policy_sha256=None):
         policy_sha256=policy_sha256 or sha(policy), released_pins=released, protected_paths=controls)
 
 
-def prepare(repo, policy, plan_path, authorization, keep=(), *, released_pins=()):
+def prepare(repo, policy, plan_path, authorization, keep=(), *, released_pins=(), transaction_limit_bytes=None):
+    if transaction_limit_bytes is not None and (type(transaction_limit_bytes) is not int or
+                                               not 0 < transaction_limit_bytes < 2 ** 63):
+        raise ValueError("Transaction limit must be a positive integer below 2**63")
     repo, policy, plan_path = Path(repo), Path(policy), Path(plan_path)
     root = bindings(repo, policy, keep)
     workspace = workspace_targets(repo, root)
@@ -391,7 +523,15 @@ def prepare(repo, policy, plan_path, authorization, keep=(), *, released_pins=()
             current_files, current_dirs = inventory(root)
             if stable_rows(current_files) != stable_rows(files) or stable_rows(current_dirs) != stable_rows(dirs) or git_state(repo) != source:
                 raise RuntimeError("Snapshot changed during qualification")
-            save(plan_path, plan)
+            if transaction_limit_bytes is None:
+                save(plan_path, plan)
+            else:
+                plan.update(schema=BOUNDED_SCHEMA, transaction_limit_bytes=transaction_limit_bytes)
+                journal_reserve, receipt_reserve = transaction_reserves(plan)
+                raw = encoded(plan, min(PLAN_LIMIT_BYTES, transaction_limit_bytes), compact=True)
+                if len(raw) + journal_reserve + receipt_reserve > transaction_limit_bytes:
+                    raise RuntimeError("Transaction persistence byte limit exceeded before plan write")
+                save_bytes(plan_path, raw)
     return {"plan": str(plan_path), "sha256": sha(plan_path), "files": len(selected),
             "allocated_bytes": sum({(r["device"], r["inode"]): r["allocated"] for r in selected.values()}.values())}
 
@@ -418,7 +558,7 @@ def measure(root):
             "filesystem_free_bytes": value.f_bfree * value.f_frsize}
 
 
-def read_plan(path, expected_sha256=None):
+def read_plan(path, expected_sha256=None, *, with_size=False):
     def pairs(items):
         result = {}
         for key, value in items:
@@ -429,22 +569,32 @@ def read_plan(path, expected_sha256=None):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         before = os.fstat(fd)
-        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_uid != os.getuid() or before.st_size > 32_000_000:
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_uid != os.getuid() or before.st_size > PLAN_LIMIT_BYTES:
             raise RuntimeError("Plan must be owned, singly linked and bounded")
-        raw = os.pread(fd, 32_000_001, 0)
+        raw = os.pread(fd, PLAN_LIMIT_BYTES + 1, 0)
         after = os.fstat(fd)
         if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
             raise RuntimeError("Plan changed while reading")
         if expected_sha256 is not None and hashlib.sha256(raw).hexdigest() != expected_sha256:
             raise RuntimeError("Exact reviewed plan changed")
-        return json.loads(raw, object_pairs_hook=pairs)
+        value = json.loads(raw, object_pairs_hook=pairs)
+        return (value, len(raw)) if with_size else value
     finally:
         os.close(fd)
 
 
 def apply(plan_path, plan_sha256, journal_path, receipt_path, *, unlink=unlink_at):
     plan_path, journal_path, receipt_path = map(Path, (plan_path, journal_path, receipt_path))
-    plan = read_plan(plan_path, plan_sha256)
+    plan, plan_size = read_plan(plan_path, plan_sha256, with_size=True)
+    bounded = plan.get("schema") == BOUNDED_SCHEMA
+    journal_used = 0
+    if bounded:
+        limit = plan["transaction_limit_bytes"]
+        if type(limit) is not int or not 0 < limit < 2 ** 63:
+            raise ValueError("Invalid transaction limit")
+        journal_reserve, receipt_reserve = transaction_reserves(plan)
+        if plan_size + journal_reserve + receipt_reserve > limit:
+            raise RuntimeError("Transaction persistence byte limit exceeded before journal write")
     if any(p.exists() or p.is_symlink() for p in (journal_path, receipt_path)):
         raise RuntimeError("Existing transaction requires read-only reconciliation, never replay")
     repo, policy = Path(plan["repo"]), Path(plan["policy"])
@@ -452,16 +602,27 @@ def apply(plan_path, plan_sha256, journal_path, receipt_path, *, unlink=unlink_a
     workspace = workspace_targets(repo, root)
     if root != Path(plan["root"]) or any(p.resolve().is_relative_to(root) for p in (journal_path, receipt_path)):
         raise RuntimeError("Transaction controls must survive outside target")
-    result = {"status": "HELD_NO_EFFECT", "plan_sha256": plan_sha256, "removed": [], "effect_dispatched": False, "before": measure(root)}
+    result = {"status": "HELD_NO_EFFECT", "plan_sha256": plan_sha256, "removed": [], "effect_dispatched": False,
+              "before": bounded_measure(root) if bounded else measure(root)}
     removed_links = collections.Counter()
     removed_allocations = {}
-    with journal_path.open("x") as journal:
+    with journal_path.open("xb" if bounded else "x") as journal:
         def event(kind, **values):
-            journal.write(json.dumps({"event": kind, **values}, separators=(",", ":")) + "\n")
+            nonlocal journal_used
+            if bounded:
+                raw = event_bytes(kind, **values)
+                if journal_used + len(raw) > journal_reserve:
+                    raise RuntimeError("Journal reservation exhausted")
+                # Charge the whole attempt even if write/flush fails partway.
+                journal_used += len(raw)
+                if journal.write(raw) != len(raw):
+                    raise OSError("Incomplete bounded journal write")
+            else:
+                journal.write(json.dumps({"event": kind, **values}, separators=(",", ":")) + "\n")
             journal.flush(); os.fsync(journal.fileno())
         event("STARTED", plan_sha256=plan_sha256, authorization=plan["authorization"])
         try:
-            if plan["schema"] != "maildesk-build-cache-retirement/v2" or workspace != plan["workspace_targets"] or sha(policy) != plan["policy_sha256"] or provider()[1] != plan["provider_manifest_sha256"]:
+            if plan["schema"] not in ("maildesk-build-cache-retirement/v2", BOUNDED_SCHEMA) or workspace != plan["workspace_targets"] or sha(policy) != plan["policy_sha256"] or provider()[1] != plan["provider_manifest_sha256"]:
                 raise RuntimeError("Policy/provider identity changed")
             with exclusion(repo, root, policy, plan["released_pins"], [str(plan_path), str(journal_path), str(receipt_path), str(repo / ".git")], plan["policy_sha256"]) as held:
                 if [root.stat().st_dev, root.stat().st_ino] != plan["root_identity"]:
@@ -482,6 +643,8 @@ def apply(plan_path, plan_sha256, journal_path, receipt_path, *, unlink=unlink_a
                         wanted["nlink"] -= removed_links[identity]
                         if stable_rows({name: current}) != stable_rows({name: wanted}) or sha(root / name) != expected["sha256"]:
                             raise RuntimeError("Selected file changed before effect")
+                        if bounded and (type(current["allocated"]) is not int or not 0 <= current["allocated"] < 2 ** 128):
+                            raise RuntimeError("Bounded transaction allocation exceeds numeric range")
                         event("UNLINK_INTENT", path=name, sha256=expected["sha256"], allocated_bytes=current["allocated"], nlink=current["nlink"])
                         result["effect_dispatched"] = True
                         unlink(held.targets[0]["fd"], name, dirs)
@@ -504,18 +667,42 @@ def apply(plan_path, plan_sha256, journal_path, receipt_path, *, unlink=unlink_a
         except Exception as error:
             result.update(status="PARTIAL_REQUIRES_RECONCILIATION" if result["removed"] else
                           "EFFECT_UNCERTAIN_REQUIRES_RECONCILIATION" if result["effect_dispatched"] else "HELD_NO_EFFECT",
-                          error=str(error), provider_details=getattr(error, "details", None))
+                          error=diagnostic(error) if bounded else str(error),
+                          provider_details=None if bounded else getattr(error, "details", None))
+            if bounded:
+                result["provider_reason"] = provider_reason(error)
+                result["diagnostics_contract"] = "First 1024 error / 128 type characters; up to eight causes; provider details omitted"
+                result["error_truncated"] = len(str(error)) > DIAGNOSTIC_CHARS
             causes = []; cause = error.__cause__
-            while cause:
-                causes.append({"type": type(cause).__name__, "error": str(cause)}); cause = cause.__cause__
+            while cause and (not bounded or len(causes) < 8):
+                causes.append({"type": type(cause).__name__[:128] if bounded else type(cause).__name__,
+                               "error": diagnostic(cause) if bounded else str(cause)})
+                if bounded:
+                    causes[-1].update(type_truncated=len(type(cause).__name__) > 128,
+                                      error_truncated=len(str(cause)) > DIAGNOSTIC_CHARS)
+                cause = cause.__cause__
             result["cause_chain"] = causes
-            event("STOPPED", status=result["status"], error=str(error))
-        result["after"] = measure(root)
-        result["target_allocation_change_bytes"] = result["after"]["target_allocated_bytes"] - result["before"]["target_allocated_bytes"]
-        result["filesystem_free_change_bytes"] = result["after"]["filesystem_free_bytes"] - result["before"]["filesystem_free_bytes"]
+            if bounded:
+                result["cause_chain_truncated"] = cause is not None
+            event("STOPPED", status=result["status"], error=result["error"])
+        try:
+            result["after"] = bounded_measure(root) if bounded else measure(root)
+        except Exception as error:
+            if not bounded:
+                raise
+            result.update(after=None, measurement_error=diagnostic(error),
+                          measurement_error_truncated=len(str(error)) > DIAGNOSTIC_CHARS)
+        if result["after"] is not None:
+            result["target_allocation_change_bytes"] = result["after"]["target_allocated_bytes"] - result["before"]["target_allocated_bytes"]
+            result["filesystem_free_change_bytes"] = result["after"]["filesystem_free_bytes"] - result["before"]["filesystem_free_bytes"]
         result["removed_allocated_bytes"] = sum(removed_allocations.values())
         result["allocation_measurement_basis"] = "Last-link metadata immediately before acknowledged unlink; not physical free-space recovery"
-        save(receipt_path, result)
+        if bounded:
+            result.update(transaction_limit_bytes=limit, plan_bytes=plan_size, journal_bytes_upper_bound=journal_used,
+                          receipt_reserve_bytes=receipt_reserve)
+            save_bytes(receipt_path, encoded(result, receipt_reserve))
+        else:
+            save(receipt_path, result)
     return result
 
 
