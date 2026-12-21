@@ -41,7 +41,7 @@
 
 | Objection (Big 5) | Counter | Placement | Status |
 | --- | --- | --- | --- |
-| Trust | Explain Rust policy authority and cfctl plan/readback | Hero and architecture | Contract-backed |
+| Trust | Explain Rust policy authority and Cloudflare CLI verification | Hero and architecture | Contract-backed |
 | Fit | Explicitly name Cloudflare-native technical teams | Hero eyebrow and best-fit section | Provisional |
 | Effort | Show the four-step operator loop | Home workflow section | Provisional |
 | Timing | No scarcity claim; production readiness is evidence-gated | Launch copy | Required |

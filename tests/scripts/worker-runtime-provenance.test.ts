@@ -5,9 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   activeWorkerVersionId,
-  deploymentArtifactSha256,
+  deploymentArtifactSha256 as artifactDigest,
   projectWorkerRuntimeProvenance,
 } from "../../scripts/worker-runtime-provenance";
+
+// These are independently constructed disposable ordinary artifact fixtures.
+// The explicit empty context preserves generic rejection rather than inheriting
+// the enclosing CI export's unrelated source-root identity.
+const deploymentArtifactSha256 = (root: string, config: string) => artifactDigest(root, config, {});
 
 const candidateHead = "a".repeat(40);
 const deployedHead = "b".repeat(40);

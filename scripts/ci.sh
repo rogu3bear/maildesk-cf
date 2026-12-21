@@ -3,8 +3,8 @@
 #
 # CI for maildesk-cf is LOCAL ONLY (no GitHub Actions). Run before pushing:
 #   bun run ci
-# The pre-push hook (.githooks/pre-push) runs this automatically once you set
-#   git config core.hooksPath .githooks
+# The global hook chain delegates publication proof verification to
+# .githooks/pre-push. See docs/operations/source-publication.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -21,6 +21,11 @@ step() { printf '\n==> %s\n' "$1"; }
 
 step "bun install --frozen-lockfile"
 bun install --frozen-lockfile
+
+if [[ "${MAILDESK_SOURCE_QUALIFICATION:-}" == 1 ]]; then
+  step "capture qualification inputs before checks"
+  python3 -B scripts/source_qualification.py --capture-inputs
+fi
 
 step "cargo fmt --check"
 cargo fmt --check
@@ -51,9 +56,21 @@ step "bun run test:scripts"
 bun test ./tests/scripts
 
 step "selective compiler-retirement preservation fixtures"
-python3 -B -m unittest discover -s tests/python -p 'test_*.py'
+if [[ -n "${MAILDESK_BUILD_LIFETIME_PROOF:-}" ]]; then
+  # Native fixture compilers must remain inside the outer proof's leased lane.
+  fixture_tmp="$MAILDESK_BUILD_LIFETIME_PROOF/python-fixtures"
+  mkdir -m 700 "$fixture_tmp"
+  TMPDIR="$fixture_tmp" python3 -B -m unittest discover -s tests/python -p 'test_*.py'
+else
+  python3 -B -m unittest discover -s tests/python -p 'test_*.py'
+fi
 
 step "scripts/check-template.sh"
 bash scripts/check-template.sh --reuse-worker-bundles
+
+if [[ "${MAILDESK_SOURCE_QUALIFICATION:-}" == 1 ]]; then
+  step "capture run-bound source qualification inputs"
+  python3 -B scripts/source_qualification.py --capture-results
+fi
 
 printf '\nlocal CI OK\n'

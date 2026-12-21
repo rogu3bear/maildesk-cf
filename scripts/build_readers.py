@@ -98,20 +98,33 @@ def parse_records(stdout):
             return
         if set(process) != {"p", "c"} or not {"f", "t", "n"} <= record.keys():
             raise CoverageError("Incomplete process or file record")
-        if not re.fullmatch(r"[0-9]+|cwd|rtd|twd|txt|mem|ltx|mmap", record["f"]):
+        # Darwin fileports have a named descriptor, not a numeric FD. They
+        # still need the same complete filesystem identity as ordinary files.
+        if not re.fullmatch(r"[0-9]+|cwd|rtd|twd|txt|mem|ltx|mmap|fp\.", record["f"]):
             raise CoverageError("Unknown or denied file descriptor")
         kind = record["t"]
         name = record["n"]
         if re.search(r"permission denied|operation not permitted|no such file|read error|can't stat", name, re.I):
             raise CoverageError("Denial-like file record")
         if kind in FILESYSTEM_TYPES:
-            if (set(record) != {"f", "t", "D", "i", "n"} or
+            # Darwin can omit the device for a named FIFO. Preserve that
+            # unknown: consumers must conservatively match its inode on ANY
+            # device, never discard the row or infer a device from the name.
+            device_unknown_fifo = (kind == "FIFO" and record["f"].isdecimal() and
+                set(record) == {"f", "t", "i", "n"} and
+                re.fullmatch(r"[1-9][0-9]*", record["i"]) is not None and
+                name.startswith("/") and not name.startswith("//") and
+                str(Path(name)) == name and ".." not in Path(name).parts and
+                not any(ord(c) < 32 or ord(c) == 127 for c in name))
+            if not device_unknown_fifo and (set(record) != {"f", "t", "D", "i", "n"} or
                     not re.fullmatch(r"(?:0x)?[0-9a-fA-F]+", record["D"]) or
                     not re.fullmatch(r"[1-9][0-9]*", record["i"]) or int(record["D"], 16) == 0 or
                     not name.startswith("/")):
                 raise CoverageError("Incomplete filesystem identity")
             if record["f"] in {"cwd", "rtd", "twd"} and kind != "DIR":
                 raise CoverageError("Contradictory working-directory type")
+        elif record["f"] == "fp.":
+            raise CoverageError("Fileport requires complete filesystem identity")
         elif kind in NON_FILESYSTEM_TYPES:
             if set(record) != {"f", "t", "n"} or not record["f"].isdecimal():
                 raise CoverageError("Contradictory non-filesystem record")
@@ -167,7 +180,8 @@ def parse_records(stdout):
 
 def open_users(root, files):
     root = Path(root)
-    devices = {root.stat().st_dev} | {r["device"] for r in files.values()}
+    root_info = root.stat()
+    devices = {root_info.st_dev} | {r["device"] for r in files.values()}
     before = darwin_mounts()
     command = ["lsof", "-nP", "-FpcftDin"]
     result = subprocess.run(command, capture_output=True, text=True, timeout=45)
@@ -180,17 +194,26 @@ def open_users(root, files):
     except CoverageError as error:
         # Keep the complete diagnostic, including mixed/unrecognized warnings.
         raise CoverageError(error.details["reason"], result.stderr) from error
-    identities = {(r["device"], r["inode"]) for r in files.values()}
+    # Names can carry fileport annotations. Match the root directory's own
+    # identity too, without stripping or guessing at any reported path text.
+    identities = {(root_info.st_dev, root_info.st_ino)} | {
+        (r["device"], r["inode"]) for r in files.values()}
+    inodes = {inode for _, inode in identities}
     found = []
+    device_unknown_fifos = 0
     for row in records:
         name = row["n"]
         identity = (int(row["D"], 16), int(row["i"])) if "D" in row else None
+        device_unknown_fifo = row["t"] == "FIFO" and "D" not in row
+        device_unknown_fifos += int(device_unknown_fifo)
         if row["pid"] != os.getpid() and (identity in identities or
+                device_unknown_fifo and int(row["i"]) in inodes or
                 name == str(root) or name.startswith(str(root) + "/")):
             found.append({"pid": row["pid"], "path": name})
     if found:
         raise RuntimeError("Current target or hardlink consumer: " + json.dumps(found[:5]))
     return {"status": "QUALIFIED_NO_CONSUMERS", "command": command,
             "processes": len({r["pid"] for r in records}), "files": len(records),
+            "device_unknown_fifo_records": device_unknown_fifos,
             "stdout_sha256": hashlib.sha256(result.stdout.encode()).hexdigest(),
             "diagnostics": result.stderr, "qualified_warnings": warnings}

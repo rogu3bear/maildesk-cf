@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export const WORKER_MODULE_DIGEST_CAPABILITY = "worker-version-artifact-digest";
+export const WORKER_MODULE_DIGEST_CAPABILITY = "workers versions get --include modules";
 const HASH = /^sha256:[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 export interface ModuleDigest {
@@ -76,13 +76,32 @@ export function qualifyWorkerModules(
   if (result.schema_version !== 1 || result.version_id !== versionId || result.complete !== true ||
       result.body_returned !== false || result.provider_output_retained !== false ||
       result.static_asset_bytes_verified !== false) fail();
-  const expected = canonicalManifest(local.manifest);
   const actual = canonicalManifest(result.manifest);
   const canonical = JSON.stringify(actual);
   const hash = digest(canonical);
   const byteCount = actual.modules.reduce((sum, item) => sum + item.byte_count, 0);
-  if (canonical !== JSON.stringify(expected) || hash !== result.manifest_sha256 ||
+  if (canonical !== JSON.stringify(canonicalManifest(local.manifest)) || hash !== result.manifest_sha256 ||
       result.module_count !== actual.modules.length || result.byte_count !== byteCount) fail();
+  return verifiedModules(local, versionId, actual, hash, byteCount);
+}
+
+// Only the explicitly requested version is read. Module bytes never enter a receipt.
+export function qualifyCfModules(local: LocalModuleUpload, version: unknown, versionId: string, activeAfter: string) {
+  if (!UUID.test(versionId) || activeAfter !== versionId || !record(version) || version.id !== versionId ||
+      !Array.isArray(version.modules) || version.modules.length > 256) fail();
+  const modules = version.modules.map((item: unknown) => {
+    if (!record(item) || typeof item.content_base64 !== "string") fail();
+    const bytes = Buffer.from(item.content_base64, "base64");
+    if (bytes.toString("base64") !== item.content_base64) fail();
+    return { name: item.name, content_type: item.content_type, byte_count: bytes.length, sha256: digest(bytes) };
+  });
+  const actual = canonicalManifest({ schema_version: 1, main_module: version.main_module, modules });
+  const canonical = JSON.stringify(actual);
+  if (canonical !== JSON.stringify(canonicalManifest(local.manifest))) fail();
+  return verifiedModules(local, versionId, actual, digest(canonical), actual.modules.reduce((sum, item) => sum + item.byte_count, 0));
+}
+
+function verifiedModules(local: LocalModuleUpload, versionId: string, actual: ModuleManifest, hash: string, byteCount: number): WorkerModuleProof {
   return {
     schema_version: 1, module_bytes_verified: true,
     artifact_bytes_verified: !local.has_static_assets && !local.has_source_maps,

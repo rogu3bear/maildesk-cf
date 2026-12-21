@@ -50,7 +50,7 @@ created: 2026-08-05
 - **Baseline:** expected zero; must be verified, not assumed
 - **Target:** zero observed violations across local security proof and the production verification window
 - **Deadline:** continuous through launch close
-- **Evidence source:** security tests, audit-event queries, cfctl verification, and targeted live readback
+- **Evidence source:** security tests, audit-event queries, cf verification, and targeted live readback
 - **Owner:** Security and engineering
 - **Indicator class:** guardrail
 - **Confidence:** medium — repository controls exist, but the UI surface is new
@@ -75,7 +75,7 @@ created: 2026-08-05
 - Parent strategy: `NORTH_STAR.md` and `docs/architecture/template-standard.md`.
 - Provider: the public `maildesk-cf` template owns reusable source and contracts.
 - Consumer: a private instance owns real identities, domains, account IDs, secrets, deployment receipts, and final live proof.
-- Dependencies: Cloudflare Access posture, real D1/R2/Queue bindings, current `cfctl` capability resolution, and a nominated measurement owner.
+- Dependencies: Cloudflare Access posture, real D1/R2/Queue bindings, current `cf` capability resolution, and a nominated measurement owner.
 
 ## Disclosure
 

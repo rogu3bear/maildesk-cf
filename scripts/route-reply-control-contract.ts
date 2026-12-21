@@ -14,7 +14,7 @@ export interface RouteActivationProposal {
   performed: false;
   activation_allowed: false;
   execution_supported: false;
-  integration_status: "cfctl_contract_unqualified";
+  integration_status: "cf_contract_unqualified";
   required_provider_effect: "activate_exact_route_authorization";
   proposal_sha256: string;
   context: OperationContext;
@@ -32,7 +32,7 @@ export interface RouteActivationProposal {
   record_insertable: false;
 }
 
-/** App-owned compilation only. No cfctl call, D1 SQL, Queue client or activation
+/** App-owned compilation only. No Cloudflare CLI execution, D1 SQL, Queue client or activation
  * can be performed here. Provider installation/qualification is a separate gate.
  */
 export function compileRouteActivation(input: unknown, now = Date.now()): RouteActivationProposal {
@@ -91,7 +91,7 @@ export function compileRouteActivation(input: unknown, now = Date.now()): RouteA
   };
   const proposalSha = digestCanonical({ context, record, compatibility_receipt_sha256: digest(compatibility.receipt_sha256, "compatibility receipt") });
   return { schema_version: 1, kind: "maildesk_ordinary_route_activation_proposal", performed: false, activation_allowed: false,
-    execution_supported: false, integration_status: "cfctl_contract_unqualified", required_provider_effect: "activate_exact_route_authorization",
+    execution_supported: false, integration_status: "cf_contract_unqualified", required_provider_effect: "activate_exact_route_authorization",
     proposal_sha256: proposalSha, context, record: { id: `activation:${bare(proposalSha)}`, ...record },
     compatibility_receipt_sha256: compatibility.receipt_sha256 as string, record_insertable: false };
 }
@@ -129,7 +129,7 @@ export function compileDispatchRecovery(input: unknown, now = Date.now()) {
       instant(row.requested_at, "recovery request") > now) throw new Error("dispatch is not proven current and known-unsent");
   reference(claim.route_id, "claim route"); digest(claim.receipt_sha256, "claim read receipt");
   return { schema_version: 1, kind: "maildesk_known_unsent_dispatch_proposal", performed: false, execution_supported: false,
-    integration_status: "cfctl_contract_unqualified", required_provider_effect: "dispatch_exact_durable_claim", context,
+    integration_status: "cf_contract_unqualified", required_provider_effect: "dispatch_exact_durable_claim", context,
     claim_id: claim.id, claim_readback_sha256: digestCanonical(claim), proposal_sha256: digestCanonical(row),
     caller_payload_allowed: false, caller_storage_key_allowed: false, provider_send_performed: false, retry_provider_send_allowed: false };
 }
@@ -144,7 +144,7 @@ export function compileRouteContainment(input: unknown, now = Date.now()) {
   if (instant(row.requested_at, "containment request") > now) throw new Error("containment request is future");
   const owner = admitOwner(row.owner_authorization, context, routeId, `${String(row.action)}_route_replies`, now);
   return { schema_version: 1, kind: "maildesk_route_reply_containment_proposal", performed: false, execution_supported: false,
-    integration_status: "cfctl_contract_unqualified", required_provider_effect: "append_exact_route_containment", context, route_id: routeId,
+    integration_status: "cf_contract_unqualified", required_provider_effect: "append_exact_route_containment", context, route_id: routeId,
     action: row.action, reason: row.reason, release_of: row.release_of, source_quarantine_receipt_sha256: row.source_quarantine_receipt_sha256,
     owner_authorization_sha256: owner.receipt, proposal_sha256: digestCanonical(row), cannot_unsend: true, replay_allowed: false };
 }

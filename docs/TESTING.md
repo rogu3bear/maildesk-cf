@@ -22,7 +22,7 @@ Phase 1 pinch points are the Rust router authorization function, the UI Access a
 | `src/lib.rs` | CSP nonce policy, protected route boundary, same-origin POST gate, rejection of unvalidated Access headers | inline Rust tests in `src/lib.rs` | Full Worker request/response integration remains build-level only |
 | `src/server/desk.rs` | bounded input normalization, stored-row mapping, fail-closed route reconstruction, and router authorization before Queue submission | inline Rust tests in `src/server/desk.rs` plus router tests | Live D1/Queue integration remains a separate deployment/readback plane |
 | inbound and legacy reply Workers | policy adaptation, persistence ordering, audit behavior, reply-mode gating | `tests/workers/mail-router.test.ts`, `tests/workers/mail-api.test.ts` | Live D1/R2/Queue behavior remains a deployment/readback proof plane |
-| operational scripts | preflight, cfctl desired-state validation, proof planning, protected acknowledgments, targeted probe confirmation | `tests/scripts/*.test.ts` | Provider mutation and live mail probes are intentionally excluded from local CI |
+| operational scripts | preflight, cf desired-state validation, proof planning, protected acknowledgments, targeted probe confirmation | `tests/scripts/*.test.ts` | Provider mutation and live mail probes are intentionally excluded from local CI |
 
 ## Characterization Backlog
 

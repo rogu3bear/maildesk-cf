@@ -1,2 +1,4 @@
 [build]
 target-dir = "target"
+# The cache lifecycle checks both final and intermediate Cargo output roots.
+build-dir = "target"

@@ -16,23 +16,13 @@ tokens and operator addresses out of incident logs and receipts.
    lifecycle (the public default is seven days). Respond before that deadline;
    it is a retention ceiling, not permission to wait seven days. Do not extend
    retention or export content without a separately authorized policy decision.
-3. Check cfctl health and inspect the applicable read/recovery capability:
-
-   ```bash
-   cfctl version --json
-   cfctl doctor --json
-   cfctl agents doctor --json
-   cfctl resolve "read Maildesk current state without mutation" --json
-   ```
-
-   Inspect the resolved capability with `cfctl catalog show` and `cfctl guide`.
-   Bind every read to the exact profile, account and target identifiers. Collect
-   only the bounded evidence needed below. Discovery is not a live read. A
-   missing capability or unsupported projection is a named blocker; preserve
-   the incident and request the needed cfctl surface rather than issuing raw
-   SQL or unreviewed API calls.
+3. Check `cf --version` and the [installed command schemas](cf-contract.md).
+   Recheck `cf accounts get` with the selected credentials. Bind each read to
+   the exact account, zone and target IDs. Obtain only bounded evidence. Record
+   unavailable operations or projections and preserve the incident. Avoid
+   arbitrary SQL and unreviewed calls.
 4. If further processing could increase impact, prepare an exact Worker change
-   through cfctl to disable the affected relay switch. Review and approve that
+   through cf to disable the affected relay switch. Review and approve that
    plan under the incident authority. A disabled ingress switch does not erase
    already accepted Queue jobs or retract mail; separately inspect backlog and
    in-flight attempts. Never use a blanket purge or claim reset as containment.
@@ -51,7 +41,7 @@ establish the state or authorize a send.
 | Recipients accepted, route-health/audit projection failed | Provider acceptance can be durable even though aggregate/UI state is stale | Restore D1/Queue availability. Normal exact inbound redelivery or the already accepted result Queue job can finish projection. The consumer verifies the full claim before cleanup and never sends from a result job. | Complete aggregate projection plus idempotent spool cleanup; no extra provider call. |
 | Reply `receiving` or `queued`, no outbound send claim | Authenticated bytes were accepted locally; Queue acceptance may be the remaining step | Identical authenticated operator redelivery may resume Queue admission under the same attempt ID/digest. Consumer rechecks active operator authorization and the exact spool. | Queue job consumed and an explicit terminal result recorded. Queue acceptance alone is not send proof. |
 | Reply spool unavailable or policy unavailable | Consumer cannot safely authorize/construct the reply | `recovery_required` is terminal for this consumption attempt. Repair the dependency, preserve its identity and use only a supported approved recovery operation. Never copy arbitrary body bytes into the claim. Missing/expired content may be unrecoverable. | Exact recovery result or explicit unresolved/content-unavailable outcome. |
-| Outbound Cloudflare claim exists with no terminal result | The transition may have crossed the provider boundary | Redelivery records recovery-required and acknowledges without another send. Reconcile provider/recipient evidence under the same identity. No automatic replay, including switching to another provider. | Proven terminal result or explicit `outcome_unknown`. |
+| Non-resumable outbound Cloudflare claim, no terminal result | The owner may still be in flight; the provider outcome is unresolved | Redelivery records only nonterminal duplicate suppression and acknowledges without another send or an invented terminal result. Preserve the claim and reconcile provider/recipient evidence under the same identity. No automatic replay, including switching to another provider. | Owner-recorded terminal result or explicit incident `outcome_unknown`. Missing terminal evidence does not establish acceptance or an unsent transition. |
 | Outbound terminal result exists, D1 projection or cleanup failed | The recorded provider outcome survives the local failure | Normal Queue redelivery repeats only idempotent projection and cleanup. It does not call the provider again. | Projection and cleanup finish; provider call count remains unchanged. |
 | Retryable idempotent Resend failure in an explicitly configured legacy integration | Provider contract supports the stable message-ID idempotency key | Existing bounded retries may proceed only while the provider matches the original claim. Exhaustion reaches the configured DLQ; an ambiguous/non-idempotent claim is never converted into a retry. | Terminal audit, or a DLQ incident with retained evidence. |
 
@@ -60,14 +50,17 @@ It must not be interpreted as `provider_outcome_unknown`. The aggregate may
 still require recovery. Missing retained content does not justify recreating or
 resending an already accepted recipient.
 
+An invalid consumer configuration is rejected before any send claim or provider
+call. Its `outbound_reply_configuration_rejected` audit is a local observation;
+it does not record a provider failure or settle another consumer's claim.
+
 ## Resolve or keep explicitly unresolved
 
 A reconciliation must identify the exact source claim, policy and generation,
-provider/recipient evidence and permitted state change. If cfctl produces a
-plan, inspect its operation ID, content hash, target, diff and verification;
-approve only that plan, run it once and inspect status plus targeted readback.
-If execution is uncertain, retain the operation ID and follow the guide's
-recovery path. Never rerun a consumed plan to see whether it works.
+provider/recipient evidence and permitted state change. Inspect the request,
+target, prior state and recovery steps. Preview it with `cf` where supported.
+Perform only an authorized change and check its exact result by ID. Keep
+ambiguous results for reconciliation. Never repeat a write to test its outcome.
 
 The runtime deliberately provides no “force resend” or raw database repair
 button. When no supported reconciliation capability can represent a proposed

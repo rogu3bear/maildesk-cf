@@ -1,5 +1,6 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { expectedPresentedPath, exportObservation } from "./source-files";
 
 export type WranglerConfigFormat = "toml" | "json" | "jsonc";
 export type WranglerWorkerRole = "mail-router" | "mail-outbound" | "routing-health";
@@ -45,6 +46,7 @@ export function wranglerArtifactContainmentFailure(
   configPath: string,
   repositoryRoot: string,
   format: WranglerConfigFormat = "toml",
+  env: NodeJS.ProcessEnv = process.env,
 ): string | null {
   let root: unknown;
   try {
@@ -59,6 +61,7 @@ export function wranglerArtifactContainmentFailure(
   if (!isRecord(root)) return "config root must be an object";
 
   const configParent = realpathSync(resolve(repositoryRoot, configPath, ".."));
+  const outputs = exportObservation(repositoryRoot, env)?.relative_outputs;
   for (const [label, value] of [
     ["main", root.main],
     ["assets.directory", isRecord(root.assets) ? root.assets.directory : undefined],
@@ -71,6 +74,7 @@ export function wranglerArtifactContainmentFailure(
     }
     const contained = relative(configParent, resolvedCandidate);
     if (!isRepositoryRelativePath(contained)) {
+      if (outputs && expectedPresentedPath(repositoryRoot, resolve(configParent, value), outputs) === resolvedCandidate) continue;
       return `${label} must resolve inside the Wrangler config parent directory`;
     }
   }

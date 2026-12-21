@@ -3,6 +3,7 @@ import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 export const MCP_SCOPES = ["maildesk.routes.read", "maildesk.status.read"] as const;
 export interface McpAuthEnv {
   MAILDESK_MCP_MODE?: string;
+  MAILDESK_MCP_AUTH_PROFILE?: string;
   MAILDESK_MCP_RESOURCE?: string;
   MAILDESK_MCP_ISSUER?: string;
   MAILDESK_MCP_JWKS_URL?: string;
@@ -11,7 +12,7 @@ export interface McpAuthEnv {
 export interface McpConfiguration {
   resource: string;
   issuer: string;
-  jwks: string;
+  jwks: string | null;
   bindings: Array<{ subject: string; client_id: string; operator: string }>;
 }
 export interface McpPrincipal {
@@ -28,16 +29,17 @@ export class McpAccessError extends Error {
 const keySets = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 
 /** Operator-owned subject/client bindings, never a caller-supplied mailbox. */
-export function mcpConfiguration(env: McpAuthEnv): McpConfiguration | null {
+export function mcpConfiguration(env: McpAuthEnv, profile: "resource_jwt" | "cloudflare_oauth" = "resource_jwt"): McpConfiguration | null {
   try {
     const resource = new URL(env.MAILDESK_MCP_RESOURCE ?? "");
     const issuer = new URL(env.MAILDESK_MCP_ISSUER ?? "");
-    const jwks = new URL(env.MAILDESK_MCP_JWKS_URL ?? "");
-    if ([resource, issuer, jwks].some(url => url.protocol !== "https:" || url.username || url.password || url.search || url.hash) ||
-        resource.pathname !== "/mcp" || jwks.origin !== issuer.origin ||
+    const jwks = profile === "resource_jwt" ? new URL(env.MAILDESK_MCP_JWKS_URL ?? "") : null;
+    if ([resource, issuer, ...(jwks ? [jwks] : [])].some(url => url.protocol !== "https:" || url.username || url.password || url.search || url.hash) ||
+        resource.pathname !== "/mcp" || (jwks && jwks.origin !== issuer.origin) ||
+        (profile === "cloudflare_oauth" && (issuer.origin !== resource.origin || issuer.pathname !== "/")) ||
         (env.MAILDESK_MCP_BINDINGS_JSON?.length ?? Infinity) > 65_536) return null;
     const bindings: unknown = JSON.parse(env.MAILDESK_MCP_BINDINGS_JSON!);
-    if (!Array.isArray(bindings) || !bindings.length || bindings.length > 100) return null;
+    if (!Array.isArray(bindings) || (profile === "resource_jwt" && !bindings.length) || bindings.length > 100) return null;
     const seen = new Set<string>();
     for (const binding of bindings) {
       if (!binding || typeof binding !== "object" || Object.keys(binding).sort().join(",") !== "client_id,operator,subject" ||
@@ -48,7 +50,7 @@ export function mcpConfiguration(env: McpAuthEnv): McpConfiguration | null {
       if (seen.has(key)) return null;
       seen.add(key);
     }
-    return { resource: resource.href, issuer: env.MAILDESK_MCP_ISSUER!, jwks: jwks.href, bindings };
+    return { resource: resource.href, issuer: profile === "cloudflare_oauth" ? issuer.origin : env.MAILDESK_MCP_ISSUER!, jwks: jwks?.href ?? null, bindings };
   } catch { return null; }
 }
 
@@ -60,6 +62,7 @@ export async function authenticateMcp(
   try {
     let key = resolveKey;
     if (!key) {
+      if (!config.jwks) throw new McpAccessError(503, "authorization_unavailable");
       let remote = keySets.get(config.jwks);
       if (!remote) {
         remote = createRemoteJWKSet(new URL(config.jwks), { timeoutDuration: 5_000, cooldownDuration: 30_000, cacheMaxAge: 600_000 });

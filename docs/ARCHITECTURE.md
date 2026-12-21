@@ -4,7 +4,7 @@
 
 `maildesk-cf` accepts mail at Cloudflare's edge, applies framework-free Rust
 policy, persists bounded metadata and raw artifacts, and exposes an
-Access-protected Leptos operator desk. `cfctl` is the account-state authority;
+Access-protected Leptos operator desk. the official `cf` CLI reads account state;
 the runtime never provisions its own Cloudflare resources.
 
 The public repository is the reusable template authority. Account identifiers,
@@ -19,7 +19,7 @@ configuration or provider secret stores.
 | Inbound/outbound adapters | `workers/mail-router`, `workers/mail-api` | router WASM contract, typed jobs, Cloudflare bindings | alias or reply-identity policy |
 | Operator application adapter | `src/server` | router crate, operator-scoped D1 rows, Queue binding | account provisioning or provider truth |
 | Presentation | `src/app.rs`, `style/` | typed server-function responses | authorization decisions or live-readiness inference |
-| Control plane | `ops/cfctl`, `scripts/` | desired state, `cfctl`, bounded provider readback | runtime request handling |
+| Control plane | `ops/cloudflare`, `scripts/` | desired state, `cf`, bounded provider readback | runtime request handling |
 
 Dependencies point inward toward the router contract. Provider events and
 stored rows are translated at adapter boundaries; a UI selection is never

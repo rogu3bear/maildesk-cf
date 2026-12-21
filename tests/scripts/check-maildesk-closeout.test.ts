@@ -2,11 +2,56 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawnSync, planManifestItem } from "./cf-fixture";
 
 const root = resolve(import.meta.dir, "../..");
 
 describe("maildesk closeout gate", () => {
+  for (const kind of ["production_preflight_skipped", "sender_domain_plan_dry_run_failed"]) {
+    test(kind + " cannot qualify an otherwise ready summary", () => {
+      const dir = mkdtempSync(join(tmpdir(), "maildesk-unchecked-"));
+      const summary = join(dir, "summary.json");
+      const manifest = join(dir, "manifest.json");
+      writeJson(summary, {local_truth_ok:true, live_evidence_present:true, edge_ready:true,
+        mail_ready:true, delivery_cleanup:"not_applicable"});
+      writeJson(manifest, {schema_version:2,items:[]});
+      const flags = kind === "production_preflight_skipped" ? ["--skip-production-preflight","--skip-ack-dry-run"]
+        : ["--preflight-command",fakePreflight(0,"","preflight ok: production\n"),"--plan-manifest",manifest];
+      const result = spawnSync("bun",["--no-env-file","scripts/check-maildesk-closeout.ts",
+        "--summary",summary,...flags,"--json"],{cwd:root,encoding:"utf8"});
+      expect(result.status).toBe(1);
+      expect(JSON.parse(result.stdout)).toMatchObject({ready:false, blockers:expect.arrayContaining([{kind}])});
+    });
+  }
+
+  test("explicitly inapplicable delivery cleanup permits an otherwise ready summary", () => {
+    const dir = mkdtempSync(join(tmpdir(), "maildesk-closeout-cleanup-"));
+    const summaryPath = join(dir, "summary.json");
+    writeJson(summaryPath, { local_truth_ok: true, live_evidence_present: true, edge_ready: true, mail_ready: true, delivery_cleanup: "not_applicable" });
+    const result = spawnSync("bun", ["run", "scripts/check-maildesk-closeout.ts", "--", "--summary", summaryPath, "--skip-ack-dry-run", "--preflight-command", fakePreflight(0, "", "preflight ok: production\n"), "--json"], { cwd: root, encoding: "utf8" });
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout).blockers).not.toContainEqual({ kind: "delivery_cleanup_unqualified" });
+  });
+
+  test("missing delivery cleanup assessment blocks a stale ready summary", () => {
+    const dir = mkdtempSync(join(tmpdir(), "maildesk-closeout-cleanup-"));
+    const summaryPath = join(dir, "summary.json");
+    writeJson(summaryPath, { local_truth_ok: true, live_evidence_present: true, edge_ready: true, mail_ready: true });
+    const result = spawnSync("bun", ["run", "scripts/check-maildesk-closeout.ts", "--", "--summary", summaryPath, "--skip-ack-dry-run", "--preflight-command", fakePreflight(0, "", "preflight ok: production\n"), "--json"], { cwd: root, encoding: "utf8" });
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stdout).blockers).toContainEqual({ kind: "delivery_cleanup_unqualified" });
+  });
+
+  test("held delivery cleanup blocks closeout even if a summary claims mail readiness", () => {
+    const dir = mkdtempSync(join(tmpdir(), "maildesk-closeout-cleanup-"));
+    const summaryPath = join(dir, "summary.json");
+    writeJson(summaryPath, { local_truth_ok: true, live_evidence_present: true, edge_ready: true, mail_ready: true, delivery_cleanup: "held_exact_generation_cleanup_unqualified" });
+    const result = spawnSync("bun", ["run", "scripts/check-maildesk-closeout.ts", "--", "--summary", summaryPath, "--skip-ack-dry-run", "--preflight-command", fakePreflight(0, "", "preflight ok: production\n"), "--json"], { cwd: root, encoding: "utf8" });
+    expect(result.status).toBe(1);
+    const closeout = JSON.parse(result.stdout) as { ready: boolean; blockers: Array<{ kind: string }> };
+    expect(closeout.ready).toBe(false);
+    expect(closeout.blockers).toContainEqual({ kind: "delivery_cleanup_unqualified" });
+  });
   test("reports protected sender-domain applies without applying them", () => {
     const dir = mkdtempSync(join(tmpdir(), "maildesk-closeout-"));
     const summaryPath = join(dir, "summary.json");
@@ -29,6 +74,7 @@ describe("maildesk closeout gate", () => {
       sender_domain_plan_missing_count: 0,
     });
     writeJson(manifestPath, {
+      schema_version: 3,
       items: [
         planManifestItem("tenant.example.com", "op-tenant"),
       ],
@@ -97,6 +143,7 @@ describe("maildesk closeout gate", () => {
       sender_domain_plan_missing_count: 0,
     });
     writeJson(manifestPath, {
+      schema_version: 3,
       items: [
         planManifestItem("tenant.example.com", "op-tenant"),
       ],
@@ -159,6 +206,7 @@ describe("maildesk closeout gate", () => {
       sender_domain_plan_missing_count: 0,
     });
     writeJson(manifestPath, {
+      schema_version: 3,
       items: [
         planManifestItem("tenant-a.example.com", "op-a"),
         planManifestItem("tenant-b.example.com", "op-b"),
@@ -207,7 +255,7 @@ describe("maildesk closeout gate", () => {
     expect(closeout.protected_actions?.sender_domain_apply).toMatchObject({
       count: 2,
       dry_run_ready_count: 2,
-      required_flags: ["--execute", "--confirm-plan"],
+      required_flags: ["--manifest-sha256", "--execute", "--confirm-plan"],
       bulk_confirmation_required: true,
       bulk_confirmation_flag: "--confirm-bulk-plan",
     });
@@ -224,7 +272,7 @@ describe("maildesk closeout gate", () => {
     const summaryPath = join(dir, "summary.json");
     const manifestPath = join(dir, "plan-manifest.json");
     const preflight = fakePreflight(0, "", "preflight ok: production\n");
-    const cfctl = "/path/to/reviewed/cfctl";
+    const cf = "/path/to/reviewed/cf";
 
     writeJson(summaryPath, {
       local_truth_ok: true,
@@ -242,6 +290,7 @@ describe("maildesk closeout gate", () => {
       sender_domain_plan_missing_count: 0,
     });
     writeJson(manifestPath, {
+      schema_version: 3,
       items: [
         planManifestItem("tenant-a.example.com", "op-a"),
         planManifestItem("tenant-b.example.com", "op-b"),
@@ -260,8 +309,8 @@ describe("maildesk closeout gate", () => {
         manifestPath,
         "--plan",
         "var/maildesk-proof-plan.json",
-        "--cfctl",
-        cfctl,
+        "--cf",
+        cf,
         "--preflight-command",
         preflight,
         "--redact-sensitive",
@@ -295,8 +344,8 @@ describe("maildesk closeout gate", () => {
       "--",
       "--manifest",
       relative(root, manifestPath),
-      "--cfctl",
-      cfctl,
+      "--cf",
+      cf,
       "--limit",
       "1",
       "--json",
@@ -308,8 +357,9 @@ describe("maildesk closeout gate", () => {
       "--",
       "--manifest",
       relative(root, manifestPath),
-      "--cfctl",
-      cfctl,
+      "--cf",
+      cf,
+      "--manifest-sha256", expect.stringMatching(/^sha256:/),
       "--execute",
       "--confirm-plan",
       "--limit",
@@ -350,7 +400,7 @@ describe("maildesk closeout gate", () => {
     const refreshLogPath = join(dir, "refresh.log");
     const preflight = fakePreflight(0, "", "preflight ok: production\n");
     const refresh = fakeAckRefresh(manifestPath, refreshLogPath);
-    const cfctl = "/path/to/reviewed/cfctl";
+    const cf = "/path/to/reviewed/cf";
 
     writeJson(summaryPath, {
       local_truth_ok: true,
@@ -368,6 +418,7 @@ describe("maildesk closeout gate", () => {
       sender_domain_plan_missing_count: 0,
     });
     writeJson(manifestPath, {
+      schema_version: 3,
       items: [
         {
           ...planManifestItem("tenant.example.com", "old-op"),
@@ -389,8 +440,8 @@ describe("maildesk closeout gate", () => {
         "--refresh-acks",
         "--refresh-ack-command",
         refresh,
-        "--cfctl",
-        cfctl,
+        "--cf",
+        cf,
         "--preflight-command",
         preflight,
         "--json",
@@ -400,7 +451,7 @@ describe("maildesk closeout gate", () => {
 
     expect(result.status).toBe(1);
     expect(readFileSync(refreshLogPath, "utf8")).toContain(`--out ${manifestPath}`);
-    expect(readFileSync(refreshLogPath, "utf8")).toContain(`--cfctl ${cfctl}`);
+    expect(readFileSync(refreshLogPath, "utf8")).toContain(`--cf ${cf}`);
     const closeout = JSON.parse(result.stdout) as {
       ack_refresh?: { ok?: boolean; plan_ready_count?: number };
       ack_dry_run?: { ready_count?: number; dry_run_count?: number; executed_count?: number };
@@ -672,24 +723,7 @@ function fakeAckRefresh(manifestPath: string, logPath: string): string {
     `#!/bin/sh
 echo "$@" > ${JSON.stringify(logPath)}
 cat > ${JSON.stringify(manifestPath)} <<'JSON'
-{
-  "schema_version": 2,
-  "items": [
-    {
-      "schema_version": 2,
-      "ok": true,
-      "performed": false,
-      "capability_id": "email-sending-subdomains-create-sending-subdomain",
-      "profile_id": "profile-example",
-      "account_id": "account-example",
-      "zone_id": "zone-example",
-      "target": "tenant.example.com",
-      "operation_id": "new-op",
-      "plan_content_hash": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-      "evidence_hashes": ["sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
-    }
-  ]
-}
+${JSON.stringify({schema_version: 3, items:[planManifestItem("tenant.example.com")]})}
 JSON
 cat <<'JSON'
 {"preview_count":1,"plan_ready_count":1,"failed_count":0}
@@ -704,29 +738,13 @@ function writeJson(path: string, value: unknown) {
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-function planManifestItem(target: string, operationId: string) {
-  return {
-    schema_version: 2,
-    ok: true,
-    performed: false,
-    capability_id: "email-sending-subdomains-create-sending-subdomain",
-    profile_id: "profile-example",
-    account_id: "account-example",
-    zone_id: `zone-${target}`,
-    target,
-    operation_id: operationId,
-    plan_content_hash: "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-    evidence_hashes: ["sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],
-    plan_expires_at: "2099-01-01T00:00:00Z",
-  };
-}
 
-test("explicit cfctl override reaches the preflight subprocess instead of ambient binary", () => {
-  const dir = mkdtempSync(join(tmpdir(), "maildesk-cfctl-context-"));
+test("explicit cf override reaches the preflight subprocess instead of ambient binary", () => {
+  const dir = mkdtempSync(join(tmpdir(), "maildesk-cf-context-"));
   const summary = join(dir, "summary.json"), preflight = join(dir, "preflight"), observed = join(dir, "observed");
   writeJson(summary, { local_truth_ok: true, live_evidence_present: false });
-  writeFileSync(preflight, '#!/bin/sh\nprintf "%s" "$CFCTL_BIN" > "$CONTEXT_OBSERVED"\nexit 1\n', { mode: 0o755 });
-  const selected = "/explicit/cfctl";
-  spawnSync("bun", ["run", "scripts/check-maildesk-closeout.ts", "--summary", summary, "--preflight-command", preflight, "--cfctl", selected, "--json"], { cwd: root, encoding: "utf8", env: { ...process.env, CFCTL_BIN: "/ambient/cfctl", CONTEXT_OBSERVED: observed } });
+  writeFileSync(preflight, '#!/bin/sh\nprintf "%s" "$CF_BIN" > "$CONTEXT_OBSERVED"\nexit 1\n', { mode: 0o755 });
+  const selected = "/explicit/cf";
+  spawnSync("bun", ["run", "scripts/check-maildesk-closeout.ts", "--summary", summary, "--preflight-command", preflight, "--cf", selected, "--json"], { cwd: root, encoding: "utf8", env: { ...process.env, CF_BIN: "/ambient/cf", CONTEXT_OBSERVED: observed } });
   expect(readFileSync(observed, "utf8")).toBe(selected);
 });

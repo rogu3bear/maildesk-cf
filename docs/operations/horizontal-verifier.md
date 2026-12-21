@@ -113,7 +113,7 @@ available, writes `var/maildesk-live-evidence.json`, writes
 short readiness summary. Add `--summary var/maildesk-receipt-summary.json` when
 that compact handoff should be persisted beside the full artifacts.
 
-When a reviewed sender-domain PlanV2 manifest exists, include it in the same
+When a reviewed sender-domain preview manifest exists, include it in the same
 receipt run:
 
 ```bash
@@ -124,7 +124,7 @@ bun run receipt:maildesk -- \
 ```
 
 That remains a no-mutation workflow. It fails the receipt only when Cloudflare
-Email Service sender-domain blockers are missing exact unexpired PlanV2
+Email Service sender-domain blockers are missing exact unexpired local preview
 operation IDs. Resend sender-domain blockers are provider-readback blockers and
 do not have Cloudflare plan operations.
 
@@ -142,8 +142,8 @@ bun run check:maildesk-closeout -- \
 ```
 
 That command is non-mutating. It runs production preflight, reads the compact
-receipt summary, optionally refreshes the sender-domain PlanV2 manifest, dry-runs
-the reviewed PlanV2 lifecycle, and
+receipt summary, optionally refreshes the sender-domain preview manifest, dry-runs
+the local manifest, and
 exits non-zero until `instance-ready`, `edge-ready`, and `mail-ready` are all
 proven. Use `--env-file .dev.vars` when production-only values live in the
 ignored repo-local env file instead of the shell environment. Protected applies
@@ -159,21 +159,20 @@ approval/execution commands.
 
 The closeout JSON also includes `protected_command_handoff`, a sanitized set of
 argv arrays for the next protected command. Cloudflare sender-domain commands
-call `apply:maildesk-acks` with the reviewed PlanV2 manifest and default to
+call `apply:maildesk-acks` with the reviewed preview manifest and default to
 `--limit 1`. Probe commands call `send:maildesk-probes` with placeholder values
 such as `<probe-provider>`, `<verified-sender>`, `<maildesk-api-url>`,
 `<reply-api-token>`, and `<proof-recipient>` that must be replaced before any
 live send. The handoff does not include domains, addresses, operation IDs,
-tokens, or raw cfctl lifecycle commands.
+tokens, or raw CLI commands.
 
-PlanV2 has no ambient preview-cleanup lane. Retire a specific unwanted draft
-only by reviewing its exact operation ID and using the governed `plans cancel`
-lifecycle; the closeout gate never searches for or bulk-retires plans.
+An unused preview expires locally. Discarding a preview has no account
+effect. Keep attempt records until any uncertain result is reconciled.
 
 Use `--redact-sensitive` for JSON that may be copied into an issue, PR, or
 status report. The redacted form preserves readiness, aggregate dry-run counts,
 and blocker kinds, but omits per-domain sender-domain plan details and raw
-cfctl lifecycle commands.
+CLI commands.
 
 To refresh that manifest from the current proof plan without applying anything:
 
@@ -181,51 +180,21 @@ To refresh that manifest from the current proof plan without applying anything:
 bun run refresh:maildesk-acks -- \
   --plan var/maildesk-proof-plan.json \
   --out var/proof/maildesk-sender-domain-plan-manifest.local.json \
-  --profile "$MAILDESK_CFCTL_PROFILE"
+  --profile "$MAILDESK_CF_PROFILE"
 ```
 
-The refresher accepts only typed sender-domain plan requests from the proof
-plan. It resolves the exact profile account, reads one active zone ID through
-`zones-get`, and creates a capability-bound PlanV2 operation with
-`performed:false`. The manifest retains `result.plan_v2.content_hash` and the
-exact profile, account, zone selector, capability, and request-body pins. The
-executor requires `plans show` to reproduce those PlanV2 bytes before approval;
-it does not expect the show command to repeat the creation envelope's evidence.
-A Resend sender-domain blocker will not appear in this manifest; repair it in
-Resend and recollect provider readback instead.
-
-Dry-run the reviewed sender-domain apply handoff before any protected apply:
+The refresher accepts typed requests for the selected Cloudflare sender
+domains. It checks the account and exact zone, reads existing senders and
+saves `cf email-sending subdomains create --dry-run` request digests with an
+expiry. It never creates a sender. Review the manifest locally.
 
 ```bash
-bun run apply:maildesk-acks -- \
-  --manifest var/proof/maildesk-sender-domain-plan-manifest.local.json \
-  --json
+bun run apply:maildesk-acks -- --manifest var/proof/maildesk-sender-domain-plan-manifest.local.json
 ```
 
-Executing a sender-domain PlanV2 operation is a protected action. It requires
-both `--execute` and `--confirm-plan`, and it defaults to one operation at a
-time unless `--all` or a larger `--limit` is passed. Executing more than one
-selected operation also requires `--confirm-bulk-plan`:
-
-```bash
-bun run apply:maildesk-acks -- \
-  --manifest var/proof/maildesk-sender-domain-plan-manifest.local.json \
-  --execute \
-  --confirm-plan \
-  --limit 1
-```
-
-For a deliberately batched repair, add the bulk confirmation only after
-reviewing the selected manifest entries:
-
-```bash
-bun run apply:maildesk-acks -- \
-  --manifest var/proof/maildesk-sender-domain-plan-manifest.local.json \
-  --execute \
-  --confirm-plan \
-  --confirm-bulk-plan \
-  --limit 2
-```
+Follow the [sender safeguards](cf-contract.md#sender-domains) for any approved
+change. The reviewed manifest digest, production preflight, fresh preview
+and post-change readback are required.
 
 For template-only or offline receipt checks, skip live collection:
 
@@ -252,8 +221,9 @@ bun run verify:maildesk -- \
 Collect live evidence from explicitly bound readback tools:
 
 ```bash
-CFCTL_BIN=/path/to/cfctl \
-MAILDESK_CFCTL_PROFILE=<account-bound-profile> \
+CF_BIN=/path/to/cf \
+CLOUDFLARE_ACCOUNT_ID='<account-id>' \
+MAILDESK_CF_PROFILE=maildesk \
 MAILDESK_READYZ_URL=https://maildesk.example.workers.dev/readyz \
 bun run collect:maildesk-evidence -- --out var/maildesk-live-evidence.json
 ```
@@ -293,95 +263,30 @@ and marks every unselected desired domain `not_checked`. It may establish
 `edge_ready: false`. Unselected domains are excluded from aggregate provider
 gap counts; local policy-versus-desired-state failures remain visible.
 
-When `MAILDESK_CFCTL_PROFILE` is set, the collector resolves that exact profile
-to its configured account and uses only governed `cfctl call` operations. The
-v2 read set is explicit and bounded: exact-zone lookup, named Email Routing
-rules, the separate catch-all rule, Email Routing settings, root MX records, Workers, each Worker’s deployed settings, its active deployment, and the active version detail, D1
-databases, R2 buckets, Queues and the target Queue’s consumers, and—for
-Cloudflare Email Service candidates—sending subdomains. Worker settings are
-compared with the checked-in role-specific Wrangler contracts; Queue consumer
-target, batch size, concurrency, retries, and DLQ are compared with the outbound
-Wrangler contract. The collector independently reproduces cfctl's complete,
-repository-relative artifact-set digest from each Wrangler `main` and assets
-root. It accepts exactly one 100% active deployment target and then requires
-that version detail to carry the canonical
-`source=<git-sha> artifact-sha256=<digest>` message. Deployment annotations may
-describe the promotion and are retained only by hash; they do not override the
-selected version's metadata. Matching source/artifact labels produce
-`status: metadata_only` and an `annotation_claim` of `exact` or
-`artifact_equivalent`; a label mismatch is `drift`. All these records state
-`artifact_bytes_verified: false`. Their `claimed_source_sha` and
-`claimed_artifact_sha256` are annotations, not executable-byte evidence. A
-provider script etag is not the repository's multi-file artifact digest.
-Without an authenticated deployment receipt/artifact-byte join, matching labels
-leave the Worker `not_checked` and cannot admit `worker_deployment_identity`.
-The retained projection contains hashes and status only—never the raw provider
-response, version ID, author or account identity. Resource-name presence alone never proves a binding or
-consumer relationship. Every call carries the same `--profile` and `--account`
-binding. The collector accepts a result only
-when its `ResultEnvelopeV2` names the expected capability, profile, and account,
-declares `schema_version: 2`, reports `performed: true`, has no error, and succeeded.
-The local profile/account envelope must likewise be schema v2, successful,
-non-performing, and error-free before it can authorize any live call. It stores only bounded
-receipt fields and evidence hashes alongside the normalized Maildesk evidence;
-it does not copy raw provider responses into the receipt metadata.
+Select a [named profile or protected token](cf-contract.md#select-one-authentication-method).
+The collector checks the exact account and records each `cf` command in
+`cf_readback.receipts`. No selected credentials means no implicit account
+lookup. A denied command, ambiguous zone, malformed payload or incomplete
+page sequence fails the read and retains a partial, body-free receipt.
 
-Use `--verify-worker-modules` to collect authenticated module-byte proof with
-`worker-version-artifact-digest`. The selected cfctl must provide this native
-read capability; the collector requires its verification state to be `passed`.
-Before provider reads, the collector runs the installed Wrangler's
-`deploy --dry-run --outfile` for each role using that role's exact config. These
-commands run the config's custom build and may require normal build resources.
-The config and local artifact digest must remain unchanged through each dry-run.
-The temporary upload form and build logs are private and removed after hashing.
+The adapter reads JSON from stdout and uses only the CLI's `result_info`
+pagination metadata from stderr. Email Routing rules are projected into
+hashed aliases and actions. Resource identities, bindings, deployment
+annotations and metadata are compared independently. Use
+`--verify-worker-modules` to compare decoded active version modules with
+the closed upload manifest in memory. Missing bytes, a mismatched name or
+version, and unproved static assets cannot establish byte equivalence.
 
-The upload reader hashes the actual multipart fields with their exact names,
-MIME types, and bytes. It does not infer upload names from filesystem paths or
-use a FormData parser that can normalize MIME types. It excludes metadata and
-records source-map presence separately. The authenticated native projection must
-match the complete canonical module manifest, sizes, counts, hash, and immutable
-version. A second deployment read must still select that same version at 100%.
-Failures stop collection with a failed receipt; they never fall back to annotations.
-`worker_module_proofs` retains only hashes, counts, and proof flags. Existing
-`worker_deployments` continues to describe annotation claims independently.
+Full collection issues one fixed, read-only D1 query for approved tables,
+counts, digests and policy keys. R2 object listing checks the exact key
+without fetching policy contents. Metadata alone cannot qualify the immutable
+object's SHA-256, so the collector withholds `active_policy`. Audit counts
+cannot establish individual inbox or external reply receipt. Canary mode
+skips the private D1 query and object listing.
 
-A matching module proof plus matching settings and annotation claims may mark a
-role `ok` only when its upload has neither static assets nor source maps. Those
-bytes require separate proof and remain unqualified by this capability. The
-`worker_deployment_identity` acceptance surface requires every intended role to
-be qualified; it does not establish any other dark-acceptance surface or mail
-receipt. Without the explicit module verification option, collection remains
-metadata-only and cannot admit that surface.
-
-A missing profile, denied call, malformed envelope, binding mismatch, missing
-required zone, or partial capability set makes the collector exit nonzero after
-writing `cfctl_readback.transaction_complete: false` and legacy
-`complete: false`. The bound receipt, failed capability ID, unattempted
-capability IDs, desired-state digest, and scope counts remain available without
-granting readiness. Catalog-declared page and cursor
-metadata is part of that contract: malformed metadata, a declared nonterminal
-page, or a continuation cursor is rejected rather than silently truncated.
-Email Routing rules are the narrower typed case: cfctl owns the provider page
-probes and returns one complete, versioned `EmailRoutingRuleSetV1` projection.
-The collector accepts only schema version 1, the fixed 50-item page size, at
-most 100 pages, a rule count that fits the completed-page capacity, and typed
-rules whose count is exact. It never requests provider pages or consumes raw
-matcher and action values. Instead it hashes each expected full alias locally,
-compares only `field: "to"` identities, and retains only matched expected
-aliases plus Worker topology. Incomplete projections, legacy raw rule arrays,
-invalid matcher hashes, suppressed Worker targets, or inconsistent counts are
-malformed evidence. Other absent pagination metadata remains malformed.
-The verifier does not allow partial
-D1, `/readyz`, or provider evidence to turn a failed governed transaction into
-`live_evidence_present: true`. A successful canary transaction is present
-evidence, but its coverage contract prevents it from authorizing readiness.
-When no profile is configured, the public
-template remains non-mutating and reports that governed Cloudflare readback was
-not attempted rather than launching an ambient or legacy profile lane.
 Evidence presence is content-aware: empty arrays and objects do not count, and
 the collector omits `d1` unless at least one valid table or audit-count entry
-was actually normalized. This keeps failed or empty Wrangler output from
-impersonating an independent live read when the optional cfctl lane is absent.
+was actually normalized. Failed reads never count as an empty database.
 Active-policy and inbound/outbound proof maps are also runtime-validated before
 they establish presence; a fully shaped but semantically mismatched receipt may
 be present evidence and still classify as drift, while an empty or partial
@@ -404,8 +309,15 @@ only for a full desired-state, transaction-complete, dark-acceptance-complete
 readback. Legacy evidence containing only `required`, `attempted`, and
 `complete` cannot establish `edge_ready` or `mail_ready`.
 
-Access acceptance requires both the exact application read and the exact
-application-scoped policy read. The receipt retains the admitted or
+For full `dark_acceptance_v1` collection, set the approved operator group ID
+in the environment variable declared by the Access policy. The collector
+reads both account inventories, resolves exact application and policy IDs,
+checks the application's policy attachment and compares the spool lifecycle
+with the seven-day rule. `cf_maildesk.dark_inventory` separates matched
+observations, drift and unchecked policy membership. Discovery cannot prove
+that these IDs belong to the approved operation.
+
+Access acceptance requires both the exact application and attached policy. A qualifying receipt must retain the admitted or
 provider-returned `app_id` and `policy_id`, the application readback result ID,
 the policy parent application ID, and the exact policy readback tuple. Every
 application ID must be byte-identical, and the retained policy ID must equal
@@ -437,11 +349,11 @@ that control-plane relationship.
 
 The legacy API's `/readyz` is read when `MAILDESK_READYZ_URL` is set; the relay
 trio does not expose that endpoint. D1 schema/audit counts remain available
-through the governed cfctl private D1 evidence capability. Sender-domain
+through the fixed `cf d1 query` projection. Sender-domain
 readback follows desired-state `sender.mode`: `cloudflare_email_service` uses
-the governed sending-subdomain capability, `resend` uses the Resend CLI when
+`cf email-sending subdomains list`, `resend` uses the Resend CLI when
 available, and `disabled` skips outbound sender-provider readback. The collector
-uses only explicit v2 capability calls, sends no mail, selects no ambient
+uses explicit CLI commands, sends no mail, selects no ambient
 profile, and performs no Cloudflare mutation.
 
 Plan the remaining proof work from a receipt:
@@ -530,7 +442,7 @@ sender provider still reporting a domain as pending.
 Template mode intentionally reports live Cloudflare checks as `not_checked`.
 That is not a failure. It means the public template can prove local coherence
 without credentials while private instances can add live evidence gathered by
-`cfctl`.
+`cf`.
 
 Domains default to Cloudflare Email Routing at the root MX. If a private
 instance intentionally keeps a primary mailbox domain on another provider, set
@@ -568,8 +480,7 @@ readback reports the domain as verified; they do not create Cloudflare plans.
 receipt has already been built, pass it with `--plan-manifest <path>` to bind
 exact, unexpired operation IDs and lifecycle argv arrays into the proof plan
 without approving or running them. Add `--require-plan-ready` when the handoff
-should fail unless every Cloudflare sender-domain blocker has an exact PlanV2
-operation.
+should fail unless every Cloudflare sender-domain blocker has an exact unexpired preview.
 
 Email Routing evidence may include more rules than the policy requires. The
 verifier checks that every expected alias is present and tolerates extra
@@ -577,7 +488,7 @@ Cloudflare rules so adjacent account routing does not create false drift.
 
 ## Evidence Contract
 
-The optional evidence file is JSON. It should be generated from `cfctl`,
+The optional evidence file is JSON. It should be generated from `cf`,
 Wrangler readbacks, provider readbacks, and targeted probes. A minimal shape is:
 
 ```json

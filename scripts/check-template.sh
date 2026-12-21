@@ -16,7 +16,7 @@ elif [[ "$#" != 0 ]]; then
 fi
 
 echo "== public template files"
-for file in AGENTS.md README.md .env.example package.json tsconfig.json wrangler.toml wrangler.mail-router.toml wrangler.mail-outbound.toml wrangler.routing-health.toml wrangler.d1-preview.toml wrangler.mail-canary.toml wrangler.mail-heartbeat.toml workers/mail-heartbeat/src/index.ts migrations/0010_route_proof_ledger.sql migrations/0011_mail_canary_coverage.sql docs/operations/mail-canary.md scripts/build-router-wasm.ts scripts/build-mail-worker-bundles.ts scripts/preflight.ts scripts/cfctl-v2-command-contract.ts scripts/check-cfctl-provisioning.ts scripts/check-domain-enrollment.ts scripts/compile-fleet-readiness.ts scripts/check-relay-topology.ts scripts/compile-dark-plan.ts scripts/materialize-d1-preview-config.ts scripts/wrangler-config.ts scripts/worker-runtime-provenance.ts scripts/check-maildesk-closeout.ts scripts/collect-live-evidence.ts scripts/plan-mail-proofs.ts scripts/receipt-maildesk.ts scripts/refresh-sender-domain-ack-manifest.ts scripts/apply-sender-domain-ack-manifest.ts scripts/send-mail-probes.ts scripts/verify-maildesk.ts workers/shared/router.ts docs/ARTIFACTS-POLICY.md docs/SCRIPT-OWNERSHIP.md docs/roadmap.md docs/architecture/adr/0001-rust-router-worker-authority.md docs/architecture/template-standard.md docs/architecture/rust-router-contract.md docs/architecture/runtime-contract.md docs/architecture/outbound-identity.md docs/operations/cfctl-contract.md docs/operations/dark-deployment.md docs/operations/deliverability.md docs/operations/horizontal-verifier.md docs/operations/production-rollout.md ops/cfctl/maildesk-cf.surface.md ops/cfctl/maildesk-cf.desired-state.schema.json ops/cfctl/relay-spool-lifecycle.example.json config/policy.example.json config/desired-state.example.json config/domain-enrollment.example.json config/domain-enrollment.schema.json config/fleet-readiness.example.json config/fleet-readiness.schema.json .cfctl/operations/d1-migrations.toml .cfctl/operations/d1-policy-projections.toml; do
+for file in AGENTS.md README.md .env.example package.json tsconfig.json wrangler.toml wrangler.mail-router.toml wrangler.mail-outbound.toml wrangler.routing-health.toml wrangler.d1-preview.toml wrangler.mail-canary.toml wrangler.mail-heartbeat.toml workers/mail-heartbeat/src/index.ts migrations/0010_route_proof_ledger.sql migrations/0011_mail_canary_coverage.sql docs/operations/mail-canary.md scripts/build-router-wasm.ts scripts/build-mail-worker-bundles.ts scripts/preflight.ts scripts/cf-command-contract.ts scripts/cf-profile-contract.ts scripts/cf-schema.ts scripts/cf-sender.ts scripts/cf-email-routing.ts scripts/cf-d1-evidence.ts scripts/check-cf-provisioning.ts scripts/check-domain-enrollment.ts scripts/compile-fleet-readiness.ts scripts/check-relay-topology.ts scripts/compile-dark-plan.ts scripts/materialize-d1-preview-config.ts scripts/wrangler-config.ts scripts/worker-runtime-provenance.ts scripts/check-maildesk-closeout.ts scripts/collect-live-evidence.ts scripts/plan-mail-proofs.ts scripts/receipt-maildesk.ts scripts/refresh-sender-domain-ack-manifest.ts scripts/apply-sender-domain-ack-manifest.ts scripts/send-mail-probes.ts scripts/verify-maildesk.ts workers/shared/router.ts docs/ARTIFACTS-POLICY.md docs/SCRIPT-OWNERSHIP.md docs/roadmap.md docs/architecture/adr/0001-rust-router-worker-authority.md docs/architecture/template-standard.md docs/architecture/rust-router-contract.md docs/architecture/runtime-contract.md docs/architecture/outbound-identity.md docs/operations/cf-contract.md docs/operations/dark-deployment.md docs/operations/deliverability.md docs/operations/horizontal-verifier.md docs/operations/production-rollout.md ops/cloudflare/maildesk-cf.surface.md ops/cloudflare/maildesk-cf.desired-state.schema.json ops/cloudflare/relay-spool-lifecycle.example.json config/policy.example.json config/desired-state.example.json config/domain-enrollment.example.json config/domain-enrollment.schema.json config/fleet-readiness.example.json config/fleet-readiness.schema.json ops/cloudflare/d1-migrations.toml ops/cloudflare/d1-policy-projections.toml; do
   test -s "${ROOT_DIR}/${file}"
   echo "ok ${file}"
 done
@@ -44,18 +44,24 @@ echo "== personal data scan"
 # suppresses only paths deleted by the current diff; matching content still
 # fails the gate. Local strategy files are excluded via pathspec; tracked
 # AGENTS.md is part of the public scrub boundary.
+scan_files="$(mktemp)"
+# Resolve inventory separately: a Git/export failure must not be swallowed by
+# grep's expected no-match exit. Keep ordinary tracked+untracked scan semantics.
+if ! bun "$ROOT_DIR/scripts/source-files.ts" --template-scan > "$scan_files"; then
+  rm -f "$scan_files"
+  echo 'template source inventory unavailable' >&2
+  exit 1
+fi
 scan_output="$(
-  git -C "${ROOT_DIR}" ls-files -z --cached --others --exclude-standard \
-    ':!:CLAUDE.md' ':!:NORTH_STAR.md' ':!:ANCHOR.md' \
-    ':!:Cargo.lock' ':!:scripts/check-template.sh' \
-  | xargs -0 grep --no-messages -InE \
+  xargs -0 grep --no-messages -InE \
       -e '/Users/' \
       -e 'CLOUDFLARE_ACCOUNT_ID=[A-Za-z0-9]' \
       -e 'CLOUDFLARE_API_TOKEN=[A-Za-z0-9]' \
       -e 'mlnavigator\.com' \
       -e 'windowdrop\.pro' \
-    || true
+    < "$scan_files" || true
 )"
+rm -f "$scan_files"
 if [[ -n "${scan_output}" ]]; then
   echo "${scan_output}"
   echo "personal or production-specific data found" >&2
@@ -99,7 +105,7 @@ if [[ -d "${ROOT_DIR}/node_modules" ]]; then
   fi
   (cd "${ROOT_DIR}" && bun node_modules/typescript/bin/tsc --noEmit)
   (cd "${ROOT_DIR}" && bun scripts/preflight.ts --mode template)
-  (cd "${ROOT_DIR}" && bun run check:cfctl-provisioning -- --json >/dev/null)
+  (cd "${ROOT_DIR}" && bun run check:cf-provisioning -- --json >/dev/null)
   (cd "${ROOT_DIR}" && bun run verify:maildesk -- --json >/dev/null)
 else
   echo "node_modules missing; run bun install before worker typecheck and preflight"

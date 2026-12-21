@@ -60,7 +60,7 @@ This operator owns the gap between a domain-mail policy and what Cloudflare is a
 | Tool | Role |
 | --- | --- |
 | Cloudflare | Edge mail routing, Workers, D1, R2, Queues, and outbound service |
-| cfctl | Governed account reads, plans, applies, and verification |
+| `cf` | Account reads, request previews and post-change verification |
 | maildesk-cf | Policy-aware mail desk and operator surface |
 | Git and local verification | Source review and exact-tree proof |
 

@@ -26,7 +26,7 @@ _dmarc.example.com. TXT "v=DMARC1; p=quarantine; rua=mailto:dmarc@example.com"
 ```
 
 Those strings are examples only. Real provider includes and DKIM records must
-come from the provider readback or `cfctl` DNS desired state.
+come from the provider readback or `cf` DNS desired state.
 
 ## First-Class Role Aliases
 
@@ -49,8 +49,8 @@ receive-only, those aliases still need an inbound route and an operator owner.
 
 Prefer deterministic reads:
 
-- `cfctl` Email Routing readback;
-- `cfctl` DNS record readback;
+- `cf` Email Routing readback;
+- `cf` DNS record readback;
 - Worker binding readback;
 - provider sender-domain status;
 - D1 migration status;

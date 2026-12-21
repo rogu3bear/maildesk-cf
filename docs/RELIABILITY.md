@@ -17,7 +17,7 @@ recovery evidence when work does not complete.
 | Queue | submission failure is reported; completed claims are deduplicated | bounded per-message retry with audited attempt numbers | Worker unit tests + Queue/provider audit readback |
 | Cloudflare Email Service | binding/configuration errors fail; uncertain provider calls require recovery | no automatic replay after an ambiguous or interrupted claim | Worker unit tests + targeted provider proof |
 | Resend | 10 s request timeout; verified-domain gate; response body is excluded from audit | message ID is the provider idempotency key; transient failures retry with bounded backoff | Worker unit tests + targeted provider proof |
-| `cfctl` | production preflight requires a healthy lane and governed plan/apply/readback | mutation uses operation IDs and acknowledged plans | script tests + provider receipt |
+| `cf` | production preflight checks command schemas and authenticated account ID | review exact previews and verify the affected resources by ID | script tests + provider receipt |
 
 ## Failure and Recovery Semantics
 

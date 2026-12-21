@@ -565,6 +565,7 @@ describe("mail API outbound sender modes", () => {
       MAILDESK_OUTBOUND_MODE: "cloudflare_email_service",
       MAILDESK_VERIFIED_SENDER_DOMAINS: "tenant.example.com",
       MAILDESK_OPERATOR_DELIVERY_MODE: "web_desk",
+      MAILDESK_POLICY_JSON: webDeskPolicyJson(),
     } as unknown as Env;
 
     const first = new MessageBatchRecorder([job]);
@@ -1367,6 +1368,7 @@ describe("mail API outbound sender modes", () => {
       MAIL_JOBS: {},
       MAILDESK_OUTBOUND_MODE: "disabled",
       MAILDESK_OPERATOR_DELIVERY_MODE: "web_desk",
+      MAILDESK_POLICY_JSON: webDeskPolicyJson(),
     } as unknown as Env);
 
     expect(batch.ackCount).toBe(1);
@@ -1408,6 +1410,7 @@ describe("mail API outbound sender modes", () => {
         MAILDESK_OUTBOUND_MODE: "cloudflare_email_service",
         MAILDESK_VERIFIED_SENDER_DOMAINS: "tenant.example.com",
         MAILDESK_OPERATOR_DELIVERY_MODE: "web_desk",
+        MAILDESK_POLICY_JSON: webDeskPolicyJson(),
       } as unknown as Env,
     );
 
@@ -1460,6 +1463,7 @@ describe("mail API outbound sender modes", () => {
         MAILDESK_OUTBOUND_MODE: "resend",
         MAILDESK_VERIFIED_SENDER_DOMAINS: "tenant.example.com",
         MAILDESK_OPERATOR_DELIVERY_MODE: "web_desk",
+        MAILDESK_POLICY_JSON: webDeskPolicyJson(),
       } as unknown as Env);
     } finally {
       globalThis.fetch = originalFetch;
@@ -1509,6 +1513,7 @@ describe("mail API outbound sender modes", () => {
         MAILDESK_OUTBOUND_MODE: "resend",
         MAILDESK_VERIFIED_SENDER_DOMAINS: "tenant.example.com",
         MAILDESK_OPERATOR_DELIVERY_MODE: "web_desk",
+        MAILDESK_POLICY_JSON: webDeskPolicyJson(),
       } as unknown as Env);
     } finally {
       globalThis.fetch = originalFetch;
@@ -1553,6 +1558,7 @@ describe("mail API outbound sender modes", () => {
         MAILDESK_OUTBOUND_MODE: "resend",
         MAILDESK_VERIFIED_SENDER_DOMAINS: "tenant.example.com",
         MAILDESK_OPERATOR_DELIVERY_MODE: "web_desk",
+        MAILDESK_POLICY_JSON: webDeskPolicyJson(),
       } as unknown as Env);
     } finally {
       globalThis.fetch = originalFetch;
@@ -1603,6 +1609,7 @@ describe("mail API outbound sender modes", () => {
         MAILDESK_OUTBOUND_MODE: "resend",
         MAILDESK_VERIFIED_SENDER_DOMAINS: "tenant.example.com",
         MAILDESK_OPERATOR_DELIVERY_MODE: "web_desk",
+        MAILDESK_POLICY_JSON: webDeskPolicyJson(),
       } as unknown as Env);
     } finally {
       globalThis.fetch = originalFetch;
@@ -1646,11 +1653,13 @@ describe("mail API outbound sender modes", () => {
       MAILDESK_OUTBOUND_MODE: "cloudflare_email_service",
       MAILDESK_VERIFIED_SENDER_DOMAINS: "tenant.example.com",
       MAILDESK_OPERATOR_DELIVERY_MODE: "web_desk",
+      MAILDESK_POLICY_JSON: webDeskPolicyJson(),
     } as unknown as Env);
 
     expect(email.messages).toHaveLength(0);
     expect(batch.ackCount).toBe(1);
-    expect(db.hasAuditAction("outbound_reply_recovery_required")).toBe(true);
+    expect(db.hasAuditAction("outbound_reply_recovery_required")).toBe(false);
+    expect(db.auditDetail("outbound_reply_requested")).toEqual({ outboundMode: "cloudflare_email_service" });
     expect(db.hasAuditAction("outbound_reply_duplicate_suppressed")).toBe(true);
   });
 
@@ -1691,6 +1700,7 @@ describe("mail API outbound sender modes", () => {
         MAILDESK_OUTBOUND_MODE: "resend",
         MAILDESK_VERIFIED_SENDER_DOMAINS: "tenant.example.com",
         MAILDESK_OPERATOR_DELIVERY_MODE: "web_desk",
+        MAILDESK_POLICY_JSON: webDeskPolicyJson(),
       } as unknown as Env);
     } finally {
       globalThis.fetch = originalFetch;
@@ -1698,7 +1708,8 @@ describe("mail API outbound sender modes", () => {
 
     expect(providerCalls).toBe(0);
     expect(batch.ackCount).toBe(1);
-    expect(db.hasAuditAction("outbound_reply_recovery_required")).toBe(true);
+    expect(db.hasAuditAction("outbound_reply_recovery_required")).toBe(false);
+    expect(db.auditDetail("outbound_reply_duplicate_suppressed")).toMatchObject({ observedState: "non_resumable_claim", providerReplay: false });
   });
 
   test("an ambiguous Cloudflare provider failure is surfaced for recovery without automatic replay", async () => {
@@ -1732,6 +1743,7 @@ describe("mail API outbound sender modes", () => {
       MAILDESK_OUTBOUND_MODE: "cloudflare_email_service",
       MAILDESK_VERIFIED_SENDER_DOMAINS: "tenant.example.com",
       MAILDESK_OPERATOR_DELIVERY_MODE: "web_desk",
+      MAILDESK_POLICY_JSON: webDeskPolicyJson(),
     } as unknown as Env);
 
     expect(batch.retryCount).toBe(0);
@@ -1773,6 +1785,7 @@ describe("mail API outbound sender modes", () => {
       MAILDESK_OUTBOUND_MODE: "cloudflare_email_service",
       MAILDESK_VERIFIED_SENDER_DOMAINS: "tenant.example.com",
       MAILDESK_OPERATOR_DELIVERY_MODE: "web_desk",
+      MAILDESK_POLICY_JSON: webDeskPolicyJson(),
     } as unknown as Env);
 
     expect(email.messages).toHaveLength(1);
@@ -1814,6 +1827,7 @@ describe("mail API outbound sender modes", () => {
       MAILDESK_OUTBOUND_MODE: "cloudflare_email_service",
       MAILDESK_VERIFIED_SENDER_DOMAINS: "tenant.example.com",
       MAILDESK_OPERATOR_DELIVERY_MODE: "web_desk",
+      MAILDESK_POLICY_JSON: webDeskPolicyJson(),
     } as unknown as Env);
 
     expect(batch.retryCount).toBe(0);
@@ -1875,6 +1889,7 @@ describe("mail API outbound sender modes", () => {
       MAILDESK_OUTBOUND_MODE: "cloudflare_email_service",
       MAILDESK_VERIFIED_SENDER_DOMAINS: "tenant.example.com",
       MAILDESK_OPERATOR_DELIVERY_MODE: "web_desk",
+      MAILDESK_POLICY_JSON: webDeskPolicyJson(),
     } as unknown as Env);
 
     expect(batch.retryCount).toBe(0);
@@ -1917,6 +1932,7 @@ describe("mail API outbound sender modes", () => {
       MAILDESK_OUTBOUND_MODE: "cloudflare_email_service",
       MAILDESK_VERIFIED_SENDER_DOMAINS: "tenant.example.com",
       MAILDESK_OPERATOR_DELIVERY_MODE: "web_desk",
+      MAILDESK_POLICY_JSON: webDeskPolicyJson(),
     } as unknown as Env);
 
     expect(providerCalls).toBe(1);
@@ -2233,6 +2249,7 @@ describe("mail API outbound sender modes", () => {
       MAILDESK_OUTBOUND_MODE: "cloudflare_email_service",
       MAILDESK_VERIFIED_SENDER_DOMAINS: "tenant.example.com",
       MAILDESK_OPERATOR_DELIVERY_MODE: "web_desk",
+      MAILDESK_POLICY_JSON: webDeskPolicyJson(),
     } as unknown as Env);
 
     expect(email.messages).toHaveLength(1);
@@ -2284,11 +2301,10 @@ describe("mail API outbound sender modes", () => {
       expect(db.hasAuditAction("outbound_reply_requested")).toBe(false);
       expect(db.hasAuditAction("outbound_reply_authorized")).toBe(false);
       expect(db.hasAuditAction("outbound_reply_send_attempted")).toBe(false);
-      expect(db.auditDetail("outbound_reply_failed")).toMatchObject({
-        result: {
-          provider: "cloudflare_email_service",
-          error: "operator delivery mode is invalid",
-        },
+      expect(db.hasAuditAction("outbound_reply_failed")).toBe(false);
+      expect(db.auditDetail("outbound_reply_configuration_rejected")).toMatchObject({
+        provider: "cloudflare_email_service",
+        error: "operator delivery mode is invalid", providerReplay: false,
       });
     }
   });
@@ -2364,6 +2380,7 @@ describe("mail API outbound sender modes", () => {
         MAILDESK_OUTBOUND_MODE: "resend",
         MAILDESK_VERIFIED_SENDER_DOMAINS: "tenant.example.com",
         MAILDESK_OPERATOR_DELIVERY_MODE: "web_desk",
+        MAILDESK_POLICY_JSON: webDeskPolicyJson(),
       } as unknown as Env);
     } finally {
       globalThis.fetch = originalFetch;
@@ -2659,6 +2676,15 @@ function policyStore(policyJson: string): R2Bucket {
       ? { arrayBuffer: async () => new TextEncoder().encode(policyJson).buffer }
       : null,
   } as unknown as R2Bucket;
+}
+
+function webDeskPolicyJson(): string {
+  return JSON.stringify({ default_reply_mode: "role_first", domains: { "tenant.example.com": {
+    role_aliases: {
+      founders: { operators: ["operator@tenant.example.com"], reply_identity: "founders@tenant.example.com" },
+      security: { operators: ["operator@tenant.example.com"], reply_identity: "security@tenant.example.com" },
+    }, personal_aliases: {},
+  } } });
 }
 
 function inboxRelayPolicyJson(): string {

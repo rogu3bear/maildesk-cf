@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawnSync, planManifestItem } from "./cf-fixture";
 
 const root = resolve(import.meta.dir, "../..");
 
@@ -51,7 +51,7 @@ describe("maildesk receipt workflow", () => {
     writeJson(evidencePath, {
       generated_at: "2026-07-01T00:00:00.000Z",
       active_policy: activePolicyEvidence(policyPath, desiredPath),
-      cfctl_maildesk: {
+      cf_maildesk: {
         edge_ready: true,
         mail_ready: false,
         domains: {
@@ -203,16 +203,8 @@ describe("maildesk receipt workflow", () => {
       candidate_sha256: summary.candidate_sha256,
     });
     expect(plan.actions.find((action) => action.operation_id)).toMatchObject({
-      operation_id: "20260701T000000Z-00000-tenant",
-      lifecycle: {
-        run: [
-          "cfctl",
-          "plans",
-          "run",
-          "20260701T000000Z-00000-tenant",
-          "--json",
-        ],
-      },
+      operation_id: planManifestItem("tenant.example.com").operation_id,
+      lifecycle: { readback: ["cf", "email-sending", "subdomains", "list", "--zone", "tenant.example.com"] },
     });
   });
 });
@@ -293,22 +285,6 @@ exec "$MAILDESK_TEST_REAL_BUN" "$@"
   };
 }
 
-function planManifestItem(target: string, operationId: string) {
-  return {
-    schema_version: 2,
-    ok: true,
-    performed: false,
-    capability_id: "email-sending-subdomains-create-sending-subdomain",
-    profile_id: "profile-example",
-    account_id: "account-example",
-    zone_id: `zone-${target}`,
-    target,
-    operation_id: operationId,
-    plan_content_hash: "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-    evidence_hashes: ["sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],
-    plan_expires_at: "2099-01-01T00:00:00Z",
-  };
-}
 
 function writeJson(path: string, value: unknown) {
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);

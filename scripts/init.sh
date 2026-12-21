@@ -12,7 +12,7 @@ Example:
   scripts/init.sh acme-maildesk
 
 This rewrites template identifiers for a new project checkout. It does not
-provision Cloudflare resources; use cfctl for account state.
+provision Cloudflare resources; use cf for account state.
 USAGE
 }
 
@@ -34,7 +34,7 @@ fi
 
 replace_in_file() {
   local file="$1"
-  # Dotted names are stable schema filenames and cfctl operation IDs, not
+  # Dotted names are stable schema filenames and Maildesk operation IDs, not
   # project/resource names. Their consumers and files keep the public namespace.
   perl -0pi -e "s/(?<![a-z0-9-])maildesk-cf(?!\.)/${PROJECT_NAME}/g" "${file}"
 }
@@ -55,11 +55,11 @@ TARGETS=(
   "${ROOT_DIR}/docs/architecture/template-standard.md"
   "${ROOT_DIR}/docs/architecture/runtime-contract.md"
   "${ROOT_DIR}/docs/architecture/rust-router-contract.md"
-  "${ROOT_DIR}/docs/operations/cfctl-contract.md"
+  "${ROOT_DIR}/docs/operations/cf-contract.md"
   "${ROOT_DIR}/docs/operations/getting-started.md"
   "${ROOT_DIR}/docs/operations/preflight.md"
   "${ROOT_DIR}/docs/roadmap.md"
-  "${ROOT_DIR}/ops/cfctl/maildesk-cf.surface.md"
+  "${ROOT_DIR}/ops/cloudflare/maildesk-cf.surface.md"
   "${ROOT_DIR}/package.json"
   "${ROOT_DIR}/workers/mail-api/src/index.ts"
   "${ROOT_DIR}/workers/mail-router/src/index.ts"
@@ -67,10 +67,10 @@ TARGETS=(
 
 )
 REQUIRED_CONTRACTS=(
-  "${ROOT_DIR}/ops/cfctl/maildesk-cf.desired-state.schema.json"
-  "${ROOT_DIR}/.cfctl/operations/d1-migrations.toml"
-  "${ROOT_DIR}/.cfctl/operations/d1-policy-projections.toml"
-  "${ROOT_DIR}/.cfctl/operations/d1-evidence.toml"
+  "${ROOT_DIR}/ops/cloudflare/maildesk-cf.desired-state.schema.json"
+  "${ROOT_DIR}/ops/cloudflare/d1-migrations.toml"
+  "${ROOT_DIR}/ops/cloudflare/d1-policy-projections.toml"
+  "${ROOT_DIR}/ops/cloudflare/d1-evidence.toml"
 )
 for file in "${TARGETS[@]}" "${REQUIRED_CONTRACTS[@]}"; do
   if [[ ! -f "$file" || ! -r "$file" || ! -w "$file" ]]; then
@@ -109,4 +109,4 @@ done
 
 echo "Initialized template identifiers for ${PROJECT_NAME}."
 echo "AGENTS.md was left unchanged; review it deliberately for clone-specific agent doctrine."
-echo "Next: review the legacy web-desk config, the three root relay configs, and the D1-only preview config, then provision resources with cfctl."
+echo "Next: review the legacy web-desk config, the three root relay configs, and the D1-only preview config, then provision resources with cf."

@@ -67,7 +67,7 @@ function accessRejection(status: number, message: string): Response {
   });
 }
 
-async function verifyAccessClaims(
+export async function verifyAccessClaims(
   token: string,
   configuration: AccessConfiguration,
 ): Promise<JWTPayload> {

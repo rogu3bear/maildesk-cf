@@ -4,12 +4,13 @@ import { join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync as spawnChild } from "node:child_process";
 import { inheritedBuildStdio } from "../../scripts/inherited-build-stdio";
-import { maildeskPrivateReadContracts, maildeskReadContracts } from "../../scripts/cfctl-v2-command-contract";
+import { schemaDispatcher, account } from "./cf-fixture";
 import { loadEnvFile } from "../../scripts/env-file";
+import { sourceTestFixture } from "./source-test-fixture";
 
-const root = resolve(import.meta.dir, "../..");
+const { root, spawnSync: fixtureSpawn, copied: copiedSource } = sourceTestFixture(resolve(import.meta.dir, "../.."), "preflight");
 const spawnSync: typeof spawnChild = ((command: string, args: string[], options: any) =>
-  spawnChild(command, args, { ...options, stdio: inheritedBuildStdio() })) as typeof spawnChild;
+  fixtureSpawn(command, args, { ...options, stdio: inheritedBuildStdio() })) as typeof spawnChild;
 
 setDefaultTimeout(30_000);
 
@@ -47,7 +48,7 @@ describe("production preflight", () => {
     } finally {
       topology.cleanup();
     }
-  });
+  }, copiedSource ? 600_000 : 30_000);
 
   test("rejects a placeholder in the selected production config", () => {
     const topology = writeProductionTopology({ routerPlaceholder: true });
@@ -167,7 +168,7 @@ describe("production preflight", () => {
     const desiredPath = writeDesiredState("resend");
     const env = {
       ...process.env,
-      CFCTL_BIN: "/usr/bin/true",
+      CF_BIN: "/usr/bin/true",
       CLOUDFLARE_ACCOUNT_ID: "example-account-id",
       CLOUDFLARE_API_TOKEN: "example-token",
       MAILDESK_DESIRED_STATE_PATH: desiredPath,
@@ -189,14 +190,14 @@ describe("production preflight", () => {
 
     expect(result.status).toBe(1);
     expect(result.stderr).not.toContain("RESEND_API_KEY");
-    expect(result.stderr).toContain("cfctl must report a healthy runtime and an available MAILDESK_CFCTL_PROFILE");
+    expect(result.stderr).toContain("installed cf read contract is incompatible");
   });
 
   test("fails when runtime sender mode disagrees with desired state", () => {
     const desiredPath = writeDesiredState("resend");
     const env = {
       ...process.env,
-      CFCTL_BIN: "/usr/bin/true",
+      CF_BIN: "/usr/bin/true",
       CLOUDFLARE_ACCOUNT_ID: "example-account-id",
       CLOUDFLARE_API_TOKEN: "example-token",
       MAILDESK_DESIRED_STATE_PATH: desiredPath,
@@ -223,7 +224,7 @@ describe("production preflight", () => {
     writeFileSync(wranglerPath, 'name = "maildesk-test"\n');
     const env = {
       ...process.env,
-      CFCTL_BIN: "/usr/bin/true",
+      CF_BIN: "/usr/bin/true",
       CLOUDFLARE_ACCOUNT_ID: "example-account-id",
       CLOUDFLARE_API_TOKEN: "example-token",
       MAILDESK_DESIRED_STATE_PATH: desiredPath,
@@ -244,11 +245,11 @@ describe("production preflight", () => {
     expect(result.stderr).toContain(`cloudflare_email_service mode requires ${wranglerPath} send_email binding named "EMAIL"`);
   });
 
-  test("does not treat a generic healthy cfctl lane as account or deploy authority", () => {
-    const cfctl = fakeCfctlDoctor(true);
+  test("does not treat a generic healthy cf lane as account or deploy authority", () => {
+    const cf = fakeCf(true);
     const env = {
       ...process.env,
-      CFCTL_BIN: cfctl,
+      CF_BIN: cf,
       MAILDESK_API_TOKEN: "example-maildesk-token",
     };
     scrubCloudflareEnv(env);
@@ -262,15 +263,14 @@ describe("production preflight", () => {
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("missing Cloudflare account target");
-    expect(result.stderr).toContain("cfctl must report a healthy runtime");
     expect(result.stderr).not.toContain("missing project name");
   });
 
   test("accepts MAILDESK_PROOF_API_TOKEN for proof-only closeout", () => {
-    const cfctl = fakeCfctlDoctor(true);
+    const cf = fakeCf(true);
     const env = {
       ...process.env,
-      CFCTL_BIN: cfctl,
+      CF_BIN: cf,
       MAILDESK_PROOF_API_TOKEN: "example-proof-token",
       MAILDESK_REPLY_API_MODE: "token",
     };
@@ -290,7 +290,7 @@ describe("production preflight", () => {
   });
 
   test("loads production-only secrets from an explicit repo-local env file", () => {
-    const cfctl = fakeCfctlDoctor(true);
+    const cf = fakeCf(true);
     const envDir = mkdtempSync(join(ensureVarDir(), "preflight-env-"));
     const envFile = join(envDir, ".dev.vars");
     writeFileSync(
@@ -302,7 +302,7 @@ describe("production preflight", () => {
     );
     const env = {
       ...process.env,
-      CFCTL_BIN: cfctl,
+      CF_BIN: cf,
     };
     delete env.MAILDESK_API_TOKEN;
     delete env.MAILDESK_PROOF_API_TOKEN;
@@ -332,13 +332,13 @@ describe("production preflight", () => {
   });
 
   test("rejects env files outside the repository root", () => {
-    const cfctl = fakeCfctlDoctor(true);
+    const cf = fakeCf(true);
     const envDir = mkdtempSync(join(tmpdir(), "maildesk-outside-env-"));
     const envFile = join(envDir, ".dev.vars");
     writeFileSync(envFile, "MAILDESK_API_TOKEN=secret-outside-value\n");
     const env = {
       ...process.env,
-      CFCTL_BIN: cfctl,
+      CF_BIN: cf,
     };
     delete env.MAILDESK_API_TOKEN;
     delete env.MAILDESK_PROOF_API_TOKEN;
@@ -361,15 +361,15 @@ describe("production preflight", () => {
   test("rejects a repo-local env symlink whose target escapes the repository", () => {
     const externalDir = mkdtempSync(join(tmpdir(), "maildesk-external-env-"));
     const externalFile = join(externalDir, ".dev.vars");
-    const varDir = resolve(root, "var");
+    const varDir = resolve(root, copiedSource ? "config/fixture-env" : "var");
     mkdirSync(varDir, { recursive: true });
     const localDir = mkdtempSync(join(varDir, "env-symlink-"));
     const localLink = join(localDir, ".dev.vars");
     writeFileSync(externalFile, "MAILDESK_API_TOKEN=secret-outside-value\n");
     symlinkSync(externalFile, localLink);
     const env: Record<string, string | undefined> = {};
-    const commandMarker = join(localDir, "cfctl-invoked");
-    const cfctl = fakeCommandRecorder(commandMarker);
+    const commandMarker = join(localDir, "cf-invoked");
+    const cf = fakeCommandRecorder(commandMarker);
 
     try {
       const result = loadEnvFile(root, relative(root, localLink), env);
@@ -393,7 +393,7 @@ describe("production preflight", () => {
         {
           cwd: root,
           encoding: "utf8",
-          env: { ...process.env, CFCTL_BIN: cfctl },
+          env: { ...process.env, CF_BIN: cf },
         },
       );
       expect(preflight.status).toBe(1);
@@ -407,7 +407,7 @@ describe("production preflight", () => {
   });
 
   test("accepts a repo-local env symlink whose canonical target stays in the repository", () => {
-    const varDir = resolve(root, "var");
+    const varDir = resolve(root, copiedSource ? "config/fixture-env" : "var");
     mkdirSync(varDir, { recursive: true });
     const localDir = mkdtempSync(join(varDir, "env-symlink-internal-"));
     const localTarget = join(localDir, "environment.vars");
@@ -426,11 +426,11 @@ describe("production preflight", () => {
     }
   });
 
-  test("fails Cloudflare proof when cfctl doctor has no healthy lane", () => {
-    const cfctl = fakeCfctlDoctor(false);
+  test("fails Cloudflare proof when the CLI has no schemas", () => {
+    const cf = fakeCf(false);
     const env = {
       ...process.env,
-      CFCTL_BIN: cfctl,
+      CF_BIN: cf,
       MAILDESK_API_TOKEN: "example-maildesk-token",
     };
     scrubCloudflareEnv(env);
@@ -443,85 +443,28 @@ describe("production preflight", () => {
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("missing Cloudflare account target");
-    expect(result.stderr).toContain("cfctl must report a healthy runtime");
+    expect(result.stderr).toContain("installed cf read contract is incompatible");
   });
 
-  test("accepts the current cfctl v2 doctor health contract", () => {
-    const env = {
-      ...process.env,
-      CFCTL_BIN: fakeCfctlV2Doctor(),
-    MAILDESK_CFCTL_PROFILE: "maildesk-production",
-      CLOUDFLARE_ACCOUNT_ID: "example-account-id",
-      CLOUDFLARE_API_TOKEN: "example-token",
-      MAILDESK_DESIRED_STATE_PATH: writeDesiredState("disabled"),
-      MAILDESK_POLICY_PATH: "config/policy.example.json",
-      MAILDESK_PROJECT_NAME: "maildesk-cf",
-      MAILDESK_OUTBOUND_MODE: "disabled",
-      MAILDESK_REPLY_API_MODE: "disabled",
-      MAILDESK_ACCESS_TEAM_DOMAIN: "https://example.cloudflareaccess.com",
-      MAILDESK_ACCESS_AUD: "example-access-audience",
-    };
-
-    const result = spawnSync("bun", ["run", "scripts/preflight.ts", "--mode", "production"], {
-      cwd: root,
-      encoding: "utf8",
-      env,
-    });
-
-    expect([0, 1]).toContain(result.status);
-    expect(result.stderr).not.toContain("cfctl must report a healthy runtime and an available MAILDESK_CFCTL_PROFILE");
-  });
-
-  test("accepts an explicit account-bound cfctl profile without global selection", () => {
-    const env = {
-      ...process.env,
-      CFCTL_BIN: fakeCfctlV2ProfileDoctor(),
-      CLOUDFLARE_ACCOUNT_ID: "example-account-id",
-      CLOUDFLARE_API_TOKEN: "example-token",
-      MAILDESK_CFCTL_PROFILE: "maildesk-production",
-      MAILDESK_DESIRED_STATE_PATH: writeDesiredState("disabled"),
-      MAILDESK_POLICY_PATH: "config/policy.example.json",
-      MAILDESK_PROJECT_NAME: "maildesk-cf",
-      MAILDESK_OUTBOUND_MODE: "disabled",
-      MAILDESK_REPLY_API_MODE: "disabled",
-      MAILDESK_ACCESS_TEAM_DOMAIN: "https://example.cloudflareaccess.com",
-      MAILDESK_ACCESS_AUD: "example-access-audience",
-    };
-
-    const result = spawnSync("bun", ["run", "scripts/preflight.ts", "--mode", "production"], {
-      cwd: root,
-      encoding: "utf8",
-      env,
-    });
-
-    expect([0, 1]).toContain(result.status);
-    expect(result.stderr).not.toContain("cfctl must report a healthy runtime and an available MAILDESK_CFCTL_PROFILE");
-  });
-
-  test("rejects an explicit cfctl profile bound to another account", () => {
-    const env = {
-      ...process.env,
-      CFCTL_BIN: fakeCfctlV2ProfileDoctor("other-account-id"),
-      CLOUDFLARE_ACCOUNT_ID: "example-account-id",
-      CLOUDFLARE_API_TOKEN: "example-token",
-      MAILDESK_CFCTL_PROFILE: "maildesk-production",
-    };
-
-    const result = spawnSync("bun", ["run", "scripts/preflight.ts", "--mode", "production"], {
-      cwd: root,
-      encoding: "utf8",
-      env,
-    });
-
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("cfctl must report a healthy runtime and an available MAILDESK_CFCTL_PROFILE");
+  test("production preflight rejects a conflicting token and a mismatched account readback", () => {
+    const topology = writeProductionTopology();
+    try {
+      for (const token of ["unexpected", ""]) {
+        const result = spawnSync("bun", ["run", "scripts/preflight.ts", "--mode", "production"], {
+          cwd: root, encoding: "utf8", env: { ...productionEnv(topology.desiredPath, "cloudflare_email_service"),
+            CF_BIN: fakeCf(true, "b".repeat(32)), CLOUDFLARE_API_TOKEN: token },
+        });
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain(token ? "CF_PROFILE_CONFLICT" : "CF_ACCOUNT_MISMATCH");
+      }
+    } finally { topology.cleanup(); }
   });
 
   test("asks for either API token only when the legacy reply API is enabled", () => {
-    const cfctl = fakeCfctlDoctor(true);
+    const cf = fakeCf(true);
     const env = {
       ...process.env,
-      CFCTL_BIN: cfctl,
+      CF_BIN: cf,
       MAILDESK_REPLY_API_MODE: "token",
     };
     delete env.MAILDESK_API_TOKEN;
@@ -538,10 +481,10 @@ describe("production preflight", () => {
   });
 
   test("does not require a shared API token when the legacy reply API is disabled", () => {
-    const cfctl = fakeCfctlDoctor(true);
+    const cf = fakeCf(true);
     const env = {
       ...process.env,
-      CFCTL_BIN: cfctl,
+      CF_BIN: cf,
       MAILDESK_REPLY_API_MODE: "disabled",
     };
     delete env.MAILDESK_API_TOKEN;
@@ -561,7 +504,7 @@ describe("production preflight", () => {
     const desiredPath = writeDesiredState("resend");
     const env = {
       ...process.env,
-      CFCTL_BIN: "/usr/bin/false",
+      CF_BIN: "/usr/bin/false",
       CLOUDFLARE_ACCOUNT_ID: "example-account-id",
       CLOUDFLARE_API_TOKEN: "",
       CF_GLOBAL_TOKEN: "example-global-token",
@@ -579,7 +522,6 @@ describe("production preflight", () => {
     });
 
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("cfctl must report a healthy runtime");
     expect(result.stderr).toContain("explicit DNS domains without wildcards");
   });
 
@@ -588,7 +530,7 @@ describe("production preflight", () => {
     for (const value of ["example.com,*", "*.example.com"]) {
       const env = {
         ...process.env,
-        CFCTL_BIN: fakeCfctlDoctor(true),
+        CF_BIN: fakeCf(true),
         CLOUDFLARE_ACCOUNT_ID: "example-account-id",
         CLOUDFLARE_API_TOKEN: "example-token",
         MAILDESK_DESIRED_STATE_PATH: desiredPath,
@@ -609,10 +551,10 @@ describe("production preflight", () => {
   });
 
   test("requires cryptographic Cloudflare Access verifier configuration", () => {
-    const cfctl = fakeCfctlDoctor(true);
+    const cf = fakeCf(true);
     const env = {
       ...process.env,
-      CFCTL_BIN: cfctl,
+      CF_BIN: cf,
       MAILDESK_API_TOKEN: "example-maildesk-token",
       MAILDESK_ACCESS_TEAM_DOMAIN: "",
       MAILDESK_ACCESS_AUD: "",
@@ -655,42 +597,16 @@ function scrubCloudflareEnv(env: Record<string, string | undefined>): void {
   }
 }
 
-function fakeCatalogDispatcher(): string {
-  const cases = [...maildeskReadContracts({ emailRouting: true, senderDomains: true, darkAcceptance: true }), ...maildeskPrivateReadContracts("maildesk-cf.d1-evidence-read")].map((contract) => {
-    const envelope = { schema_version: 2, command: "catalog show", ok: true, performed: false, result: {
-      id: contract.id, adapter_status: contract.privateProjection === "maildesk_v1" ? "delegated_cli" : contract.privateProjection === "r2_digest" ? "native" : "dynamic_api", method: "GET", effect: "read_only", mutating: false,
-      response_contract: { body_mode: contract.privateProjection === "r2_digest" ? "r2_private_object_digest" : "cloudflare_json_envelope" },
-      workspace_d1_evidence: { projection: "maildesk_v1", database_binding: "DB", query_sha256: `sha256:${"a".repeat(64)}` },
-      r2_private_object_digest: { max_object_bytes: 300_000_000 },
-      selectors: contract.selectors.map((name) => ({ name, value_type: "string" })),
-    } };
-    return `"catalog show ${contract.id} --json") printf '%s\\n' '${JSON.stringify(envelope)}'; exit 0 ;;`;
-  });
-  return `case "$*" in\n${cases.join("\n")}\nesac`;
-}
-
-function fakeCfctlDoctor(healthy: boolean): string {
-  const dir = mkdtempSync(join(tmpdir(), "maildesk-cfctl-"));
-  const path = join(dir, "cfctl");
-  const healthyLanes = healthy ? ["dev"] : [];
-  writeFileSync(
-    path,
-    `#!/bin/sh
-${fakeCatalogDispatcher()}
-if [ "$1" = "--help" ]; then
-  echo "fake cfctl"
-  exit 0
-fi
-if [ "$1" = "doctor" ]; then
-  cat <<'JSON'
-{"ok":true,"summary":{"healthy_lanes":${JSON.stringify(healthyLanes)}}}
-JSON
+function fakeCf(available = true, accountId = account): string {
+  const path = join(mkdtempSync(join(tmpdir(), "maildesk-cli-")), "cf");
+  writeFileSync(path, `#!/bin/sh
+${available ? schemaDispatcher() : ""}
+if [ "$*" = "accounts get --profile maildesk-production" ] && [ "$CLOUDFLARE_ACCOUNT_ID" = "${account}" ]; then
+  echo '{"id":"${accountId}"}'
   exit 0
 fi
 exit 1
-`,
-  );
-  chmodSync(path, 0o700);
+`, { mode: 0o700 });
   return path;
 }
 
@@ -702,38 +618,6 @@ function fakeCommandRecorder(markerPath: string): string {
     `#!/bin/sh
 touch ${JSON.stringify(markerPath)}
 exit 0
-`,
-  );
-  chmodSync(path, 0o700);
-  return path;
-}
-
-function fakeCfctlV2Doctor(): string { return fakeCfctlV2ProfileDoctor(); }
-
-function fakeCfctlV2ProfileDoctor(accountId = "example-account-id"): string {
-  const dir = mkdtempSync(join(tmpdir(), "maildesk-cfctl-v2-profile-"));
-  const path = join(dir, "cfctl");
-  writeFileSync(
-    path,
-    `#!/bin/sh
-${fakeCatalogDispatcher()}
-if [ "$1" = "--help" ]; then
-  echo "fake cfctl"
-  exit 0
-fi
-if [ "$1" = "doctor" ]; then
-  cat <<'JSON'
-{"schema_version":2,"command":"doctor","performed":false,"ok":true,"result":{"build_identity_healthy":true,"current_profile":null,"instruction_drift":0,"path_build":{"healthy":true}}}
-JSON
-  exit 0
-fi
-if [ "$1" = "auth" ] && [ "$2" = "status" ] && [ "$3" = "maildesk-production" ]; then
-  cat <<'JSON'
-{"schema_version":2,"command":"auth status","performed":false,"ok":true,"result":{"credential_available":true,"profile":{"id":"maildesk-production","kind":"api_token","account_id":"${accountId}"}}}
-JSON
-  exit 0
-fi
-exit 1
 `,
   );
   chmodSync(path, 0o700);
@@ -853,9 +737,10 @@ function productionEnv(
 ): Record<string, string | undefined> {
   return {
     ...process.env,
-    CFCTL_BIN: fakeCfctlV2Doctor(),
-    MAILDESK_CFCTL_PROFILE: "maildesk-production",
-    CLOUDFLARE_ACCOUNT_ID: "example-account-id",
+    CF_BIN: fakeCf(),
+    MAILDESK_CF_PROFILE: "maildesk-production",
+    CLOUDFLARE_ACCOUNT_ID: account,
+    MAILDESK_CF_AUTH: "",
     CLOUDFLARE_API_TOKEN: "",
     MAILDESK_DESIRED_STATE_PATH: desiredPath,
     MAILDESK_POLICY_PATH: "config/policy.example.json",

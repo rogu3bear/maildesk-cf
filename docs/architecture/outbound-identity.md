@@ -76,7 +76,7 @@ Runtime sender mode is selected with `MAILDESK_OUTBOUND_MODE`:
   public-template default and does not require sender-domain provider readback.
 - `cloudflare_email_service`: send through a Worker `send_email` binding named
   `EMAIL`; sender-domain readiness comes from Cloudflare Email Service readback
-  through `cfctl`.
+  through `cf`.
 - `resend`: send through Resend using the `RESEND_API_KEY` Worker secret;
   sender-domain readiness comes from Resend provider readback.
 

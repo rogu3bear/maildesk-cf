@@ -1,0 +1,258 @@
+# Maildesk input contract. This file is not read by the Cloudflare CLI.
+schema_version = 1
+
+[[operation]]
+id = "maildesk-cf.d1-migrations-apply"
+title = "Apply Maildesk relay D1 migrations"
+description = "Apply the exact ordered Maildesk routing, relay, health, and proof schema to one isolated D1 database."
+config_template = "wrangler.mail-router.toml"
+production_config = "wrangler.mail-router.production.toml"
+migrations_dir = "migrations"
+database_binding = "DB"
+
+recovery_capability_id = "d1 time-travel get-bookmark"
+recovery_max_age_seconds = 600
+rollback_capability_id = "d1 time-travel restore"
+
+[[operation.migration]]
+path = "migrations/0001_maildesk_core.sql"
+sha256 = "sha256:4879a49edc0b69923a8f8c13d763ef3d60d092d3a5a3c4b79df307e170499029"
+
+[[operation.migration]]
+path = "migrations/0002_audit_idempotency.sql"
+sha256 = "sha256:5dc96df8068f3df262a07d78366990e27081258f6c8ed5f5b9f395387edcf6c9"
+
+[[operation.migration]]
+path = "migrations/0003_outbound_delivery_status.sql"
+sha256 = "sha256:09b705a869a3b491e3fae2387547f6e576696802f67d98e13a9e7bd07ae33bed"
+
+[[operation.migration]]
+path = "migrations/0004_inbox_reply_relay.sql"
+sha256 = "sha256:fc474dfa6538686a9952358562e26692a7fb493862e1817c8b0be24eb0e7c582"
+
+[[operation.migration]]
+path = "migrations/0005_route_proof_timestamps.sql"
+sha256 = "sha256:8660249e395791774454d985727b7e33fb462dc8ec9c99ed30954105a2f46f20"
+
+[[operation.migration]]
+path = "migrations/0006_active_policy_revision.sql"
+sha256 = "sha256:ed4e860a93c8f1fe14b2fe44edfe76f9c6637f48dfb385ef16f778181bec4cfa"
+
+[[operation.migration]]
+path = "migrations/0007_inbound_delivery_claims.sql"
+sha256 = "sha256:815045f5f6f582d1bd76dd6e5321a6ffb1d3b4f9a9472948cd8a43c7eae1bb5b"
+
+[[operation.migration]]
+path = "migrations/0008_reply_spool_integrity.sql"
+sha256 = "sha256:df60b93e9a0f11b365c4a40504a851c88adb8ae1f59b82554f6c931a4d00cfcf"
+
+[[operation.migration]]
+path = "migrations/0009_mail_canary.sql"
+sha256 = "sha256:46dc955f3d98cefd3facb8994d0e74be21962ef041d3aae2a966f97b9e271090"
+
+[[operation.migration]]
+path = "migrations/0010_route_proof_ledger.sql"
+sha256 = "sha256:197bdd063f6bb6f42b62b3ad954bf97e70350f66d9c66a772e2057780124de0a"
+
+[[operation.migration]]
+path = "migrations/0011_mail_canary_coverage.sql"
+sha256 = "sha256:88858f94017aebbd7d347c0579e0169cb4e7e259ca30af29032e139b63c30715"
+
+[[operation.migration]]
+path = "migrations/0012_reply_admissions.sql"
+sha256 = "sha256:43c685d7c8cb566fede84fe4b51fdb9e729ed6b08379dfb77d9f1a07c0443a9a"
+
+[[operation.migration]]
+path = "migrations/0013_reply_dispatch_journal.sql"
+sha256 = "sha256:4747c407f4c5ccd30c15c0dfe033f92e8389b58b44c0ee1e85ff1b7a735dab76"
+
+[[operation.migration]]
+path = "migrations/0014_ordinary_route_authorization.sql"
+sha256 = "sha256:9c3a616ab1ab2aaa1f9eb57491895239de5aa257f78b1632842aacbb5e7de1c0"
+
+[[operation.migration]]
+path = "migrations/0015_route_status_projection.sql"
+sha256 = "sha256:997f5e73df5a7b415c850bef74fec1d3614286395332e3ba0f9cd99314b860f0"
+
+[[operation.migration]]
+path = "migrations/0016_policy_change_reviews.sql"
+sha256 = "sha256:b61ba8e19ab60ba719388c3f9f5ab22f010a87ed9f1fb9a0af6d3000e3fba836"
+
+[[operation.migration]]
+path = "migrations/0017_inbound_status_invalidation.sql"
+sha256 = "sha256:ce54117d7e0c2af224af40eef87a3a3f953c1e02a4e4cbf3c559acc6c56eb2c3"
+
+[[operation.migration]]
+path = "migrations/0018_delivery_only_claims.sql"
+sha256 = "sha256:146f8094b1ed534163616900201445c872843762bfa185b07308efb88eef8e1b"
+
+[[operation.assertion]]
+kind = "table_exists"
+table = "policy_revisions"
+
+[[operation.assertion]]
+kind = "table_exists"
+table = "runtime_state"
+
+[[operation.assertion]]
+kind = "table_exists"
+table = "policy_projection_state"
+
+[[operation.assertion]]
+kind = "table_exists"
+table = "reply_relays"
+
+[[operation.assertion]]
+kind = "table_exists"
+table = "relay_attempts"
+
+[[operation.assertion]]
+kind = "table_exists"
+table = "route_health"
+
+[[operation.assertion]]
+kind = "table_exists"
+table = "route_proofs"
+
+[[operation.assertion]]
+kind = "table_exists"
+table = "route_proof_coverage"
+
+[[operation.assertion]]
+kind = "table_exists"
+table = "inbound_deliveries"
+
+[[operation.assertion]]
+kind = "table_exists"
+table = "inbound_recipient_deliveries"
+
+[[operation.assertion]]
+kind = "foreign_key_check_empty"
+
+[[operation]]
+id = "maildesk-cf.d1-preview-migrations-apply"
+title = "Apply Maildesk relay D1 migrations to the isolated preview database"
+description = "Apply the exact ordered Maildesk schema to the D1-only preview target without introducing a Worker deployment surface."
+config_template = "wrangler.d1-preview.toml"
+production_config = "wrangler.d1-preview.production.toml"
+migrations_dir = "migrations"
+database_binding = "DB"
+
+recovery_capability_id = "d1 time-travel get-bookmark"
+recovery_max_age_seconds = 600
+rollback_capability_id = "d1 time-travel restore"
+
+[[operation.migration]]
+path = "migrations/0001_maildesk_core.sql"
+sha256 = "sha256:4879a49edc0b69923a8f8c13d763ef3d60d092d3a5a3c4b79df307e170499029"
+
+[[operation.migration]]
+path = "migrations/0002_audit_idempotency.sql"
+sha256 = "sha256:5dc96df8068f3df262a07d78366990e27081258f6c8ed5f5b9f395387edcf6c9"
+
+[[operation.migration]]
+path = "migrations/0003_outbound_delivery_status.sql"
+sha256 = "sha256:09b705a869a3b491e3fae2387547f6e576696802f67d98e13a9e7bd07ae33bed"
+
+[[operation.migration]]
+path = "migrations/0004_inbox_reply_relay.sql"
+sha256 = "sha256:fc474dfa6538686a9952358562e26692a7fb493862e1817c8b0be24eb0e7c582"
+
+[[operation.migration]]
+path = "migrations/0005_route_proof_timestamps.sql"
+sha256 = "sha256:8660249e395791774454d985727b7e33fb462dc8ec9c99ed30954105a2f46f20"
+
+[[operation.migration]]
+path = "migrations/0006_active_policy_revision.sql"
+sha256 = "sha256:ed4e860a93c8f1fe14b2fe44edfe76f9c6637f48dfb385ef16f778181bec4cfa"
+
+[[operation.migration]]
+path = "migrations/0007_inbound_delivery_claims.sql"
+sha256 = "sha256:815045f5f6f582d1bd76dd6e5321a6ffb1d3b4f9a9472948cd8a43c7eae1bb5b"
+
+[[operation.migration]]
+path = "migrations/0008_reply_spool_integrity.sql"
+sha256 = "sha256:df60b93e9a0f11b365c4a40504a851c88adb8ae1f59b82554f6c931a4d00cfcf"
+
+[[operation.migration]]
+path = "migrations/0009_mail_canary.sql"
+sha256 = "sha256:46dc955f3d98cefd3facb8994d0e74be21962ef041d3aae2a966f97b9e271090"
+
+[[operation.migration]]
+path = "migrations/0010_route_proof_ledger.sql"
+sha256 = "sha256:197bdd063f6bb6f42b62b3ad954bf97e70350f66d9c66a772e2057780124de0a"
+
+[[operation.migration]]
+path = "migrations/0011_mail_canary_coverage.sql"
+sha256 = "sha256:88858f94017aebbd7d347c0579e0169cb4e7e259ca30af29032e139b63c30715"
+
+[[operation.migration]]
+path = "migrations/0012_reply_admissions.sql"
+sha256 = "sha256:43c685d7c8cb566fede84fe4b51fdb9e729ed6b08379dfb77d9f1a07c0443a9a"
+
+[[operation.migration]]
+path = "migrations/0013_reply_dispatch_journal.sql"
+sha256 = "sha256:4747c407f4c5ccd30c15c0dfe033f92e8389b58b44c0ee1e85ff1b7a735dab76"
+
+[[operation.migration]]
+path = "migrations/0014_ordinary_route_authorization.sql"
+sha256 = "sha256:9c3a616ab1ab2aaa1f9eb57491895239de5aa257f78b1632842aacbb5e7de1c0"
+
+[[operation.migration]]
+path = "migrations/0015_route_status_projection.sql"
+sha256 = "sha256:997f5e73df5a7b415c850bef74fec1d3614286395332e3ba0f9cd99314b860f0"
+
+[[operation.migration]]
+path = "migrations/0016_policy_change_reviews.sql"
+sha256 = "sha256:b61ba8e19ab60ba719388c3f9f5ab22f010a87ed9f1fb9a0af6d3000e3fba836"
+
+[[operation.migration]]
+path = "migrations/0017_inbound_status_invalidation.sql"
+sha256 = "sha256:ce54117d7e0c2af224af40eef87a3a3f953c1e02a4e4cbf3c559acc6c56eb2c3"
+
+[[operation.migration]]
+path = "migrations/0018_delivery_only_claims.sql"
+sha256 = "sha256:146f8094b1ed534163616900201445c872843762bfa185b07308efb88eef8e1b"
+
+[[operation.assertion]]
+kind = "table_exists"
+table = "policy_revisions"
+
+[[operation.assertion]]
+kind = "table_exists"
+table = "runtime_state"
+
+[[operation.assertion]]
+kind = "table_exists"
+table = "policy_projection_state"
+
+[[operation.assertion]]
+kind = "table_exists"
+table = "reply_relays"
+
+[[operation.assertion]]
+kind = "table_exists"
+table = "relay_attempts"
+
+[[operation.assertion]]
+kind = "table_exists"
+table = "route_health"
+
+[[operation.assertion]]
+kind = "table_exists"
+table = "route_proofs"
+
+[[operation.assertion]]
+kind = "table_exists"
+table = "route_proof_coverage"
+
+[[operation.assertion]]
+kind = "table_exists"
+table = "inbound_deliveries"
+
+[[operation.assertion]]
+kind = "table_exists"
+table = "inbound_recipient_deliveries"
+
+[[operation.assertion]]
+kind = "foreign_key_check_empty"

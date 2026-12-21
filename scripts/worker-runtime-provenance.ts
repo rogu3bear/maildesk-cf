@@ -6,6 +6,7 @@ import {
   realpathSync,
 } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { expectedPresentedPath, exportObservation } from "./source-files";
 
 const GIT_SHA = /^[a-f0-9]{40}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -25,7 +26,7 @@ export interface WorkerRuntimeProvenance {
   expected_artifact_sha256: string;
   claimed_artifact_sha256: string;
   active_version_sha256: string;
-  script_etag_sha256: string;
+  script_etag_sha256: string | null;
   deployment_message_sha256: string;
   metadata_source: string;
   provider_output_retained: false;
@@ -45,8 +46,9 @@ interface ActiveDeployment {
   message: string;
 }
 
-export function deploymentArtifactSha256(repositoryRoot: string, configPath: string): string {
+export function deploymentArtifactSha256(repositoryRoot: string, configPath: string, env: NodeJS.ProcessEnv = process.env): string {
   const root = realpathSync(repositoryRoot);
+  const outputRoots = exportObservation(root, env)?.relative_outputs;
   const config = containedRealPath(root, resolve(root, configPath));
   const configMetadata = lstatSync(config);
   if (!configMetadata.isFile() || configMetadata.isSymbolicLink()) {
@@ -57,7 +59,7 @@ export function deploymentArtifactSha256(repositoryRoot: string, configPath: str
 
   const artifactRoots = new Set<string>();
   const main = requiredString(parsed.main, "Wrangler main");
-  const mainPath = containedRealPath(root, resolve(dirname(config), main));
+  const mainPath = containedRealPath(root, resolve(dirname(config), main), outputRoots);
   const mainMetadata = lstatSync(mainPath);
   if (mainMetadata.isSymbolicLink()) throw new Error("artifact paths must not be symbolic links");
   artifactRoots.add(mainMetadata.isDirectory() ? mainPath : dirname(mainPath));
@@ -65,7 +67,7 @@ export function deploymentArtifactSha256(repositoryRoot: string, configPath: str
   if (parsed.assets !== undefined) {
     if (!isRecord(parsed.assets)) throw new Error("Wrangler assets must be an object");
     const assetsDirectory = requiredString(parsed.assets.directory, "Wrangler assets.directory");
-    const assetsPath = containedRealPath(root, resolve(dirname(config), assetsDirectory));
+    const assetsPath = containedRealPath(root, resolve(dirname(config), assetsDirectory), outputRoots);
     if (!lstatSync(assetsPath).isDirectory()) {
       throw new Error("Wrangler assets.directory must be a directory");
     }
@@ -74,7 +76,18 @@ export function deploymentArtifactSha256(repositoryRoot: string, configPath: str
 
   const files = new Map<string, string>();
   for (const artifactRoot of [...artifactRoots].sort(comparePaths)) {
-    collectArtifactFiles(root, artifactRoot, files);
+    if (outputRoots) {
+      const logicalRoot = artifactLogicalPath(root, artifactRoot, outputRoots);
+      for (const target of Object.values(outputRoots)) {
+        const suffix = relative(artifactRoot, target);
+        const logicalTarget = artifactLogicalPath(root, target, outputRoots);
+        if (suffix && suffix !== ".." && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix) &&
+          logicalTarget !== logicalRoot && !logicalTarget.startsWith(`${logicalRoot}/`)) {
+          throw new Error("artifact root overlaps independently mapped producer state");
+        }
+      }
+    }
+    collectArtifactFiles(root, artifactRoot, files, outputRoots);
   }
   if (files.size === 0) throw new Error("Worker deployment artifact set is empty");
   const manifest = [...files]
@@ -151,7 +164,7 @@ function versionDetail(value: unknown): {
   message: string;
   sourceSha: string;
   artifactSha256: string;
-  scriptEtag: string;
+  scriptEtag: string | null;
   metadataSource: string;
 } {
   if (!isRecord(value) || !isRecord(value.result)) {
@@ -168,6 +181,12 @@ function versionDetail(value: unknown): {
   const match = DEPLOYMENT_MESSAGE.exec(message);
   if (!match) {
     throw new Error("Worker version detail annotation is malformed");
+  }
+  // The official Workers API version representation has no script etag.
+  // Preserve the historical decoder for old responses without inventing a digest.
+  if (Array.isArray(result.bindings) && typeof result.main_module === "string" && !result.resources) {
+    return { versionId: result.id, message, sourceSha: match[1]!, artifactSha256: match[2]!,
+      scriptEtag: null, metadataSource: "cf-workers-versions-get" };
   }
   const script = isRecord(result.resources) && isRecord(result.resources.script)
     ? result.resources.script
@@ -191,29 +210,46 @@ function versionDetail(value: unknown): {
   };
 }
 
-function collectArtifactFiles(root: string, directory: string, files: Map<string, string>): void {
+function collectArtifactFiles(root: string, directory: string, files: Map<string, string>, outputs?: Record<string, string>): void {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const path = resolve(directory, entry.name);
     if (entry.isSymbolicLink()) throw new Error("artifact paths must not be symbolic links");
     if (entry.name === ".git") throw new Error("artifact path must not contain Git metadata");
     if (entry.isDirectory()) {
-      collectArtifactFiles(root, containedRealPath(root, path), files);
+      collectArtifactFiles(root, containedRealPath(root, path, outputs), files, outputs);
       continue;
     }
     if (!entry.isFile()) throw new Error("Worker deployment artifact contains a non-file entry");
-    const real = containedRealPath(root, path);
-    const logical = relative(root, real).split(sep).join("/");
+    const real = containedRealPath(root, path, outputs);
+    const logical = artifactLogicalPath(root, real, outputs);
     files.set(logical, sha256(readFileSync(real)));
   }
 }
 
-function containedRealPath(root: string, path: string): string {
+function containedRealPath(root: string, path: string, outputs?: Record<string, string>): string {
   const real = realpathSync(path);
+  if (outputs) {
+    const expected = expectedPresentedPath(root, path, outputs);
+    if (expected !== undefined) {
+      if (expected !== real) throw new Error("artifact path traverses an unqualified output alias");
+      return real;
+    }
+  }
   const logical = relative(root, real);
   if (!logical || logical === ".." || logical.startsWith(`..${sep}`) || isAbsolute(logical)) {
     throw new Error("artifact path must remain inside the repository");
   }
   return real;
+}
+
+function artifactLogicalPath(root: string, real: string, outputs?: Record<string, string>): string {
+  if (outputs) for (const [alias, target] of Object.entries(outputs).sort((a, b) => b[1].length - a[1].length)) {
+    const suffix = relative(target, real);
+    if (suffix !== ".." && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix)) {
+      return [alias, suffix].filter(Boolean).join("/").split(sep).join("/");
+    }
+  }
+  return relative(root, real).split(sep).join("/");
 }
 
 function requiredString(value: unknown, label: string): string {

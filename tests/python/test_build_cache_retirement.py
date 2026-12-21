@@ -32,12 +32,18 @@ class RetirementTests(unittest.TestCase):
         self.target = self.repo / "target"; self.target.mkdir()
         # CI's real root must not redirect a disposable foreign workspace.
         # This changes only fixture Cargo configuration, never host capabilities.
-        cargo_env = mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": str(self.target)})
+        # Cargo can place intermediates in a separate host-wide build directory.
+        # These fixtures exercise retirement inside one disposable target.
+        cargo_env = mock.patch.dict(os.environ, {
+            "CARGO_TARGET_DIR": str(self.target),
+            "CARGO_BUILD_BUILD_DIR": str(self.target),
+        })
         cargo_env.start(); self.addCleanup(cargo_env.stop)
         self.proof = self.repo / "var/proof/run"; self.proof.mkdir(parents=True)
         (self.repo / "src").mkdir()
         (self.repo / "src/lib.rs").write_text("pub fn fixture() {}\n")
-        (self.repo / "Cargo.toml").write_text('[package]\nname="retirement-fixture"\nversion="0.1.0"\n')
+        # This fixture is an independent workspace even beneath a host checkout.
+        (self.repo / "Cargo.toml").write_text('[workspace]\n[package]\nname="retirement-fixture"\nversion="0.1.0"\n')
         (self.repo / ".gitignore").write_text("/target/\n/var/\n/build/\n/generated/\n")
         cache.run(["git", "init"], self.repo)
         cache.run(["git", "config", "user.name", "Retirement Fixture"], self.repo)
@@ -289,9 +295,11 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(result["status"], "COMPLETE")
         self.assertEqual((cache.metadata(product), cache.sha(product)), (identity, digest))
 
-    def lifecycle_settings(self):
+    def lifecycle_settings(self, *, include_qualification=True):
         scripts = self.repo / "scripts"; scripts.mkdir(exist_ok=True)
-        names = ["build-and-retire.py", "build-workflow.py", "build_cache_retirement.py", "build_readers.py", "build_settlement.py"]
+        names = ["build-and-retire.py", "build-workflow.py", "build_cache_retirement.py", "build_readers.py", "build_settlement.py", "native_processes.py", "native_processes.c"]
+        if include_qualification:
+            names.append("source_qualification.py")
         for name in names:
             (scripts / name).write_bytes((ROOT / "scripts" / name).read_bytes())
         cache.run(["git", "add", *["scripts/" + n for n in names]], self.repo)
@@ -356,6 +364,165 @@ class RetirementTests(unittest.TestCase):
         self.assertTrue(self.first.exists())
         self.assertFalse((self.repo / "var/proof/unproved/retirement-plan.json").exists())
 
+    def test_settled_source_qualification_retains_cache_without_retirement(self):
+        self.lifecycle_settings()
+        def observed(argv, *, output, **kwargs):
+            import source_qualification as qualification
+            (output / "operation.log").write_text("owned qualified fixture\n")
+            receipt = {"status": "SETTLED", "command_exit": 0, "fixture_only": True}
+            (output / "settlement.json").write_text(json.dumps(receipt))
+            head = cache.git_state(self.repo)["head"]
+            tree = cache.run(["git", "rev-parse", "HEAD^{tree}"], self.repo).decode().strip()
+            digest = "a" * 64
+            bindings = {"head": head, "tree": tree, "environment": digest, "ci_script": digest,
+                        "dependency_resolution": {"bun": digest, "cargo": digest},
+                        "toolchain": {name: digest for name in qualification.REQUIRED_TOOLS},
+                        "products": {name: digest for name in qualification.REQUIRED_PRODUCTS}}
+            (output / "qualification-inputs.json").write_text(json.dumps({"schema": "maildesk-source-inputs/v1",
+                "bindings": {key: value for key, value in bindings.items() if key != "products"}}))
+            (output / "qualification-capture.json").write_text(json.dumps({"schema": "maildesk-source-capture/v1",
+                "bindings": bindings, "input_sha256": cache.sha(output / "qualification-inputs.json")}))
+            return 0, receipt
+        output = self.repo / "var/proof/retained-qualification"
+        with mock.patch.object(cache, "prepare", side_effect=AssertionError("retirement must not run")):
+            result = operation(self.repo, output, "Owned fixture only",
+                (self.repo / "var/request.json").read_text(), ["bash", "scripts/ci.sh"], (),
+                policy=self.policy, supervise=observed, retain_cache=True)
+        self.assertEqual(result, 0)
+        self.assertTrue(self.first.exists())
+        self.assertFalse((output / "retirement-plan.json").exists())
+        receipt = json.loads((output / "qualification-lifecycle.json").read_text())
+        self.assertEqual(receipt["status"], "SETTLED_CACHE_RETAINED")
+        self.assertEqual(receipt["settlement_sha256"], cache.sha(output / "settlement.json"))
+
+    @mock.patch.dict(os.environ)
+    def test_ordinary_full_ci_retained_completion_skips_retirement_and_r2(self):
+        # This disposable ordinary-mode fixture is not the enclosing R2 CI.
+        os.environ.pop("MAILDESK_SOURCE_QUALIFICATION", None)
+        self.lifecycle_settings(include_qualification=False)
+        self.assertFalse((self.repo / "scripts/source_qualification.py").exists())
+        fixture_env = dict(os.environ); fixture_env.pop("PYTHONPATH", None)
+        help_result = subprocess.run([sys.executable, "-B", str(self.repo / "scripts/build-and-retire.py"), "--help"],
+                                     cwd=self.repo, env=fixture_env, capture_output=True, text=True)
+        self.assertEqual(help_result.returncode, 0, help_result.stderr)
+        config = self.repo / "var/build-cache-retirement.json"
+        value = json.loads(config.read_text()); value["ci_completion"] = "settled-retained"; config.write_text(json.dumps(value))
+        def observed(argv, *, output, env, **kwargs):
+            self.assertEqual(argv[-2:], ["bash", "scripts/ci.sh"])
+            self.assertNotIn("MAILDESK_SOURCE_QUALIFICATION", env)
+            receipt = {"status": "SETTLED", "command_exit": 0, "stream_eof": ["stdout", "stderr"],
+                       "errors": [], "live_generations": [], "exact_reservation_released": True,
+                       "launch_acknowledged": True, "owner_outside_reservation": True}
+            (output / "settlement.json").write_text(json.dumps(receipt))
+            return 0, receipt
+        def outer(repo, output, authorization, resource, command, keep, **options):
+            self.assertEqual(options, {"pin_dispositions": [], "ci_completion": "settled-retained"})
+            return operation(repo, output, authorization, resource, command, keep, policy=self.policy, supervise=observed, **options)
+        native_fds = cache.inherited_fds
+        with mock.patch.object(cache, "inherited_fds", side_effect=lambda env: () if env is os.environ else native_fds(env)), \
+             mock.patch.object(cache, "prepare", side_effect=AssertionError("retirement must not run")), \
+             mock.patch.object(cache, "exclusion", side_effect=AssertionError("exclusion must not run")), \
+             mock.patch.object(cache, "apply", side_effect=AssertionError("retirement must not run")), \
+             mock.patch.dict(os.environ, {"MAILDESK_BUILD_LIFETIME_PROOF": ""}):
+            self.assertEqual(workflow["workflow"](self.repo, "ci", [], outer=outer), 0)
+        proof, = (self.repo / "var/proof").glob("build-lifecycle-*")
+        record = json.loads((proof / "operation.json").read_text())
+        self.assertEqual(record["approved_pin_dispositions"], [])
+        self.assertEqual(record["ci_completion"], "settled-retained")
+        self.assertNotIn("source_qualification.py", record["finalizer_sha256"])
+        self.assertFalse(record["retained_qualification"])
+        self.assertTrue(self.first.exists())
+        for name in ("retirement-plan.json", "retirement-receipt.json", "qualification-inputs.json", "qualification-capture.json", "qualification-lifecycle.json"):
+            self.assertFalse((proof / name).exists(), name)
+
+    @mock.patch.dict(os.environ)
+    def test_ordinary_retained_ci_requires_complete_exact_settlement(self):
+        # Restore the enclosing marker when this synthetic fixture returns.
+        os.environ.pop("MAILDESK_SOURCE_QUALIFICATION", None)
+        self.lifecycle_settings()
+        base = {"status": "SETTLED", "command_exit": 0, "stream_eof": ["stdout", "stderr"], "errors": [],
+                "live_generations": [], "exact_reservation_released": True, "launch_acknowledged": True,
+                "owner_outside_reservation": True}
+        for index, (field, change) in enumerate((("stream_eof", ["stdout"]), ("errors", ["unknown"]),
+                ("live_generations", [{"pid": 1}]), ("exact_reservation_released", False),
+                ("launch_acknowledged", False), ("owner_outside_reservation", False))):
+            receipt = {**base, field: change}
+            def observed(argv, *, output, **kwargs):
+                (output / "settlement.json").write_text(json.dumps(receipt))
+                return 0, receipt
+            output = self.repo / "var/proof" / ("ordinary-unproved-" + str(index))
+            with self.subTest(field=field), self.assertRaisesRegex(RuntimeError, "complete settled receipt"):
+                operation(self.repo, output, "fixture", (self.repo / "var/request.json").read_text(),
+                          ["bash", "scripts/ci.sh"], (), policy=self.policy, supervise=observed, ci_completion="settled-retained")
+            self.assertFalse((output / "retirement-plan.json").exists())
+        def unknown(argv, *, output, **kwargs):
+            return 0, {"status": "CACHE_RETAINED_SETTLEMENT_UNPROVED"}
+        self.assertEqual(operation(self.repo, self.repo / "var/proof/ordinary-unknown", "fixture",
+            (self.repo / "var/request.json").read_text(), ["bash", "scripts/ci.sh"], (), policy=self.policy,
+            supervise=unknown, ci_completion="settled-retained"), 78)
+        def failed(argv, *, output, **kwargs):
+            return 7, {"status": "CACHE_RETAINED_SETTLEMENT_UNPROVED"}
+        self.assertEqual(operation(self.repo, self.repo / "var/proof/ordinary-failed", "fixture",
+            (self.repo / "var/request.json").read_text(), ["bash", "scripts/ci.sh"], (), policy=self.policy,
+            supervise=failed, ci_completion="settled-retained"), 7)
+        self.assertTrue(self.first.exists())
+
+    def test_ordinary_retained_ci_rejects_qualification_marker_before_launch(self):
+        self.lifecycle_settings()
+        with mock.patch.dict(os.environ, {"MAILDESK_SOURCE_QUALIFICATION": "1"}), \
+             self.assertRaisesRegex(RuntimeError, "no pin dispositions or qualification marker"):
+            operation(self.repo, self.repo / "var/proof/ordinary-marker", "fixture",
+                (self.repo / "var/request.json").read_text(), ["bash", "scripts/ci.sh"], (),
+                policy=self.policy, ci_completion="settled-retained", supervise=lambda *args, **kwargs: self.fail("launched"))
+
+    def test_ordinary_retained_setting_is_ci_only_and_rejects_unknown_values(self):
+        self.lifecycle_settings()
+        config = self.repo / "var/build-cache-retirement.json"
+        value = json.loads(config.read_text()); value["ci_completion"] = "invalid"; config.write_text(json.dumps(value))
+        with self.assertRaisesRegex(RuntimeError, "CI completion"):
+            workflow["settings"](self.repo)
+        with self.assertRaisesRegex(RuntimeError, "requires full CI"):
+            operation(self.repo, self.repo / "var/proof/non-ci-ordinary", "fixture",
+                (self.repo / "var/request.json").read_text(), ["bun", "scripts/preflight.ts"], (),
+                policy=self.policy, ci_completion="settled-retained", supervise=lambda *args, **kwargs: self.fail("launched"))
+
+    def test_retained_qualification_never_accepts_unproved_settlement(self):
+        self.lifecycle_settings()
+        def unproved(argv, *, output, **kwargs):
+            (output / "operation.log").write_text("unknown identity\n")
+            return 0, {"status": "CACHE_RETAINED_SETTLEMENT_UNPROVED", "fixture_only": True}
+        output = self.repo / "var/proof/unproved-retained-qualification"
+        result = operation(self.repo, output, "Owned fixture only",
+            (self.repo / "var/request.json").read_text(), ["bash", "scripts/ci.sh"], (),
+            policy=self.policy, supervise=unproved, retain_cache=True)
+        self.assertEqual(result, 78)
+        self.assertTrue(self.first.exists())
+        self.assertFalse((output / "qualification-lifecycle.json").exists())
+        self.assertFalse((output / "retirement-plan.json").exists())
+
+    def test_retained_qualification_refuses_non_ci_before_launch(self):
+        self.lifecycle_settings()
+        with self.assertRaisesRegex(RuntimeError, "complete CI"):
+            operation(self.repo, self.repo / "var/proof/non-ci-retain", "Owned fixture only",
+                (self.repo / "var/request.json").read_text(), ["arbitrary-unknown-producer"], (),
+                policy=self.policy, retain_cache=True,
+                supervise=lambda *args, **kwargs: self.fail("unqualified command launched"))
+
+    def test_retained_qualification_requires_the_exact_saved_settlement(self):
+        self.lifecycle_settings()
+        def observed(argv, *, output, **kwargs):
+            (output / "operation.log").write_text("mismatched settlement fixture\n")
+            (output / "settlement.json").write_text(json.dumps({"status": "SETTLED", "command_exit": 7}))
+            return 0, {"status": "SETTLED", "command_exit": 0}
+        output = self.repo / "var/proof/mismatched-settlement"
+        with self.assertRaisesRegex(RuntimeError, "exact settled receipt"):
+            operation(self.repo, output, "Owned fixture only",
+                (self.repo / "var/request.json").read_text(), ["bash", "scripts/ci.sh"], (),
+                policy=self.policy, supervise=observed, retain_cache=True)
+        self.assertTrue(self.first.exists())
+        self.assertFalse((output / "qualification-lifecycle.json").exists())
+        self.assertFalse((output / "retirement-plan.json").exists())
+
     def test_arbitrary_command_has_no_exhaustive_consumer_qualification(self):
         self.lifecycle_settings()
         def observed(argv, *, output, **kwargs):
@@ -369,6 +536,8 @@ class RetirementTests(unittest.TestCase):
 
     def test_nested_and_external_active_lifetimes_never_retire_between_consumers(self):
         self.lifecycle_settings()
+        config = self.repo / "var/build-cache-retirement.json"
+        settings = json.loads(config.read_text()); settings["ci_completion"] = "settled-retained"; config.write_text(json.dumps(settings))
         cache.save(self.proof / "operation.json", {"resource_request": {"working_directory": str(self.repo)}})
         def consumer(command, **kwargs):
             self.assertTrue(self.first.exists())

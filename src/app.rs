@@ -44,7 +44,7 @@ pub fn App() -> impl IntoView {
         <Title text="maildesk-cf — Routing health, proven"/>
         <Meta
             name="description"
-            content="A Cloudflare-native routing control plane where Rust policy chooses each destination, Gmail replies preserve public identity, and cfctl proves the edge state."
+            content="A Cloudflare-native routing control plane where Rust policy chooses each destination, Gmail replies preserve public identity, and the Cloudflare CLI verifies deployed resources."
         />
 
         <Router>
@@ -277,7 +277,7 @@ fn ArchitecturePage() -> impl IntoView {
                     <article><span>"03"</span><h2>"D1 + R2"</h2><p>"D1 stores body-free policy, relay, proof, and audit metadata. R2 holds immutable policy revisions and bounded temporary MIME spools."</p><code>"routing state ≠ mailbox archive"</code></article>
                     <article><span>"04"</span><h2>"Queues"</h2><p>"Parsing, notification, indexing, and outbound attempts move asynchronously with audit evidence."</p><code>"queued ≠ delivered"</code></article>
                     <article><span>"05"</span><h2>"Routing health"</h2><p>"An authenticated operator sees declared routes, provider observations, proof state, and bounded failures without message content."</p><code>"evidence before readiness"</code></article>
-                    <article><span>"06"</span><h2>"cfctl"</h2><p>"Account reads, plans, applies, and post-change verification stay outside the runtime."</p><code>"source ≠ live Cloudflare state"</code></article>
+                    <article><span>"06"</span><h2>"Cloudflare CLI"</h2><p>"Operators preview changes and verify deployed resources outside the mail runtime."</p><code>"source ≠ live Cloudflare state"</code></article>
                 </section>
 
                 <section class="architecture-cta">
@@ -644,6 +644,17 @@ fn next_route_action(route: &RouteHealthSummary) -> &'static str {
         "review_enrollment" => "Review the recorded enrollment decision",
         "review_processing_modes" => "Review the governed processing switches",
         "reconcile_provider_outcome" => "Reconcile the existing provider attempt; do not resend",
+        "inspect_delivery_recovery"
+            if route.operational_status.as_ref().is_some_and(|status| {
+                status
+                    .reason_codes
+                    .iter()
+                    .any(|reason| reason == "delivery_payload_missing_observed")
+            }) =>
+        {
+            "The recovery payload was last observed missing; inspect the held delivery"
+        }
+        "inspect_delivery_recovery" => "Inspect the held delivery and its recovery payload",
         "recover_dispatch_by_claim_id" => {
             "Recover the known-unsent dispatch by its durable claim ID"
         }
@@ -854,7 +865,7 @@ fn SiteFooter() -> impl IntoView {
     view! {
         <footer class="site-footer">
             <p>"maildesk-cf" <span>"/"</span> "Edge mail, proven."</p>
-            <p>"Rust policy · Cloudflare runtime · cfctl authority"</p>
+            <p>"Rust policy · Cloudflare runtime · Cloudflare CLI"</p>
         </footer>
     }
 }
@@ -948,13 +959,33 @@ mod routing_health_tests {
             "last_reply_provider_accepted_at": null, "last_reply_provider_message_id": null,
             "last_reply_verified_at": null, "last_error_code": null, "projection_state": state,
             "operational_status": {
-                "schema_version": 1, "projection_revision": "route-operational-v1", "observed_at": "2026-10-15T12:00:00Z",
+                "schema_version": 1, "projection_revision": "route-operational-v6", "observed_at": "2026-10-15T12:00:00Z",
                 "classification": classification, "reason_codes": ["dispatch_unconfirmed"], "next_action": "recover_dispatch_by_claim_id",
                 "inbound_processing": "enabled", "ordinary_authority_active": true, "ordinary_reply_enabled": true,
                 "inbound_outcome": "provider_accepted", "reply_outcome": "unobserved", "inbox_proof": "fresh", "reply_proof": "missing",
                 "pending_dispatch": 1, "pending_queue": 0, "unknown_provider_attempts": 0
             }
         }))
+    }
+
+    #[test]
+    fn held_delivery_does_not_imply_a_provider_attempt() -> Result<(), serde_json::Error> {
+        let mut route = fixture("current", "needs_attention")?;
+        if let Some(status) = route.operational_status.as_mut() {
+            status.next_action = "inspect_delivery_recovery".to_string();
+        }
+        assert_eq!(
+            next_route_action(&route),
+            "Inspect the held delivery and its recovery payload"
+        );
+        if let Some(status) = route.operational_status.as_mut() {
+            status.reason_codes = vec!["delivery_payload_missing_observed".to_string()];
+        }
+        assert_eq!(
+            next_route_action(&route),
+            "The recovery payload was last observed missing; inspect the held delivery"
+        );
+        Ok(())
     }
 
     #[test]

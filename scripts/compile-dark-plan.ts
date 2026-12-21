@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { collectGitCandidate } from "./git-candidate";
+import { chmodSync, readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { relative, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
-import { maildeskAccessOperations, discoverMaildeskAccess } from "./cfctl-v2-command-contract";
+import { cfExecutable, cfAccountTarget, cfJson, record as cfRecord, type Project } from "./cf-profile-contract";
+import { accessRequirements, discoverMaildeskAccess, bootstrapCommands } from "./cf-schema";
 import { isRepositoryRelativePath } from "./wrangler-config";
 
 interface DesiredState {
-  project: { name: string };
+  project: Project & { name: string };
   workers: Record<"relay_router" | "relay_outbound" | "routing_health", { script_name: string; config: string }>;
   access: DesiredAccess;
   storage: {
@@ -48,18 +49,35 @@ assertExactObjectKeys(desired as unknown as Record<string, unknown>, "desired st
 assertAccessDesiredState(desired.access);
 assertDarkActivation(desired.operator_delivery);
 assertDarkWorkerConfigs(desired);
-const head = git("rev-parse", "HEAD");
-const tree = git("rev-parse", "HEAD^{tree}");
-const dirty = git("status", "--porcelain").length > 0;
-const accessCatalog = discoverMaildeskAccess(process.argv.includes("--installed-access"));
-const accessContract = accessCapabilityDependency();
-const externalDependencies = accessCatalog.status === "compatible" ? [] : [accessContract];
+const { head, tree, dirty } = collectGitCandidate(root).candidate;
+const bin = cfExecutable(arg("--cf"));
+const accessSchemas = discoverMaildeskAccess(process.argv.includes("--installed-access"), bin);
+const previewBootstrap = process.argv.includes("--preview-bootstrap");
+const previewAccount = cfAccountTarget(desired.project);
+if (previewBootstrap && !previewAccount) throw new Error("an explicit matching Cloudflare account is required to preview bootstrap");
+const accessContract = { id: "cf-access-schema", status: accessSchemas.status, ...accessRequirements(accessSchemas) };
+const externalDependencies = accessSchemas.status === "compatible" ? [] : [accessContract];
+
+const migrations = readdirSync(resolve(root, "migrations")).filter(file => file.endsWith(".sql")).sort().map(file => "migrations/" + file);
+const packs = Bun.TOML.parse(readFileSync(resolve(root, "ops/cloudflare/d1-migrations.toml"), "utf8")) as {
+  operation: { id: string; migration: { path: string; sha256: string }[] }[];
+};
+if (packs.operation.length !== 2 || !migrations.length || packs.operation.some((op, i) =>
+    op.id !== ["maildesk-cf.d1-migrations-apply", "maildesk-cf.d1-preview-migrations-apply"][i] ||
+    op.migration.length !== migrations.length || op.migration.some((m, index) =>
+      m.path !== migrations[index] || m.sha256 !== "sha256:" + shaFile(m.path).replace(/^sha256:/, "")))) {
+  throw new Error("D1 migration inventory or digest drift");
+}
 
 const sourceFiles = [
+  "scripts/compile-dark-plan.ts",
+  "scripts/cf-schema.ts",
+  "scripts/cf-profile-contract.ts",
+  ...migrations,
   desiredPath,
-  ".cfctl/operations/d1-migrations.toml",
-  ".cfctl/operations/d1-policy-projections.toml",
-  "ops/cfctl/relay-spool-lifecycle.example.json",
+  "ops/cloudflare/d1-migrations.toml",
+  "ops/cloudflare/d1-policy-projections.toml",
+  "ops/cloudflare/relay-spool-lifecycle.example.json",
   "wrangler.d1-preview.toml",
   ...Object.values(desired.workers).map((worker) => worker.config),
 ];
@@ -68,7 +86,8 @@ const plan = {
   schema_version: 1,
   kind: "maildesk_dark_plan_blueprint",
   performed: false,
-  plan_ready: !dirty && externalDependencies.length === 0,
+  plan_ready: false,
+  bootstrap_preview_requested: previewBootstrap,
   operation_ids_created: false,
   repository: {
     head,
@@ -80,6 +99,12 @@ const plan = {
     inbound_processing_mode: desired.operator_delivery.inbound_processing_mode,
     reply_processing_mode: desired.operator_delivery.reply_processing_mode,
     required_dark_state: "disabled/disabled",
+  },
+  router_recovery_trigger: {
+    cron: "*/10 * * * *",
+    worker_role: "relay_router",
+    execution_gate: "inbound_processing_mode_enabled",
+    status: "configured_in_candidate_not_deployed",
   },
   access_requirement: {
     worker_role: desired.access.routing_health.worker_role,
@@ -99,32 +124,32 @@ const plan = {
       name: "bootstrap-resources",
       purpose: "Create isolated resources whose returned identifiers are required by later exact Worker configs.",
       children: [
-        step("d1", "d1-create-database", desired.storage.d1_database, "delete only the newly created database in a separate plan"),
-        step("d1-preview", "d1-create-database", desired.storage.d1_preview_database, "delete only the newly created preview database in a separate plan"),
-        step("policy-r2", "r2-create-bucket", desired.storage.r2_policy_bucket, "delete only the empty newly created bucket in a separate plan"),
-        step("spool-r2", "r2-create-bucket", desired.storage.r2_spool_bucket, "delete only the empty newly created bucket in a separate plan"),
-        step("queue", "queues-create", desired.storage.queue, "delete only the newly created queue in a separate plan"),
-        step("dlq", "queues-create", desired.storage.dead_letter_queue, "delete only the newly created dead-letter queue in a separate plan"),
+        step("d1", "d1 create", desired.storage.d1_database, "delete only the newly created database in a separate plan"),
+        step("d1-preview", "d1 create", desired.storage.d1_preview_database, "delete only the newly created preview database in a separate plan"),
+        step("policy-r2", "r2 buckets create", desired.storage.r2_policy_bucket, "delete only the empty newly created bucket in a separate plan"),
+        step("spool-r2", "r2 buckets create", desired.storage.r2_spool_bucket, "delete only the empty newly created bucket in a separate plan"),
+        step("queue", "queues create", desired.storage.queue, "delete only the newly created queue in a separate plan"),
+        step("dlq", "queues create", desired.storage.dead_letter_queue, "delete only the newly created dead-letter queue in a separate plan"),
       ],
     },
     {
       name: "dark-deployment",
       purpose: "Compile only after bootstrap identifiers and fresh provider snapshots are verified.",
       children: [
-        step("spool-lifecycle", "r2-put-bucket-lifecycle-configuration", desired.storage.r2_spool_bucket, "restore the complete prior lifecycle snapshot; expired objects are unrecoverable"),
+        step("spool-lifecycle", "r2 buckets lifecycle replace", desired.storage.r2_spool_bucket, "restore the complete prior lifecycle snapshot; expired objects are unrecoverable"),
         step("d1-preview-migrations", "maildesk-cf.d1-preview-migrations-apply", desired.storage.d1_preview_database, "restore the exact fresh pre-migration preview bookmark in a separate plan"),
         step("d1-migrations", "maildesk-cf.d1-migrations-apply", desired.storage.d1_database, "restore the exact fresh pre-migration bookmark in a separate plan"),
-        step("policy-upload", "r2-put-object", `${desired.storage.r2_policy_bucket}/config/policy/<sha256>.json`, "delete only the newly created immutable object in a separate plan"),
+        step("policy-upload", "r2 objects put", `${desired.storage.r2_policy_bucket}/config/policy/<sha256>.json`, "delete only the newly created immutable object in a separate plan"),
         step("policy-projection", "maildesk-cf.d1-policy-project", desired.storage.d1_database, "restore the exact fresh pre-projection bookmark in a separate plan"),
         ...Object.values(desired.workers).map((worker) =>
-          step(`deploy-${worker.script_name}`, "wrangler.deploy", worker.config, "redeploy the exact prior Worker version in a separate plan"),
+          blockedStep(`deploy-${worker.script_name}`, "exact Worker artifact upload and deployment require qualification", worker.config, "redeploy the exact prior Worker version in a separate plan"),
         ),
-        step("queue-consumer", "queues-create-consumer", `${desired.storage.queue} -> ${desired.workers.relay_outbound.script_name}`, "delete the exact new consumer in a separate plan"),
-        readStep("ui-access-application", "access-applications-get-an-access-application", "desired access.routing_health whole-host application"),
-        readStep("ui-access-policies", "access-policies-list-access-app-policies", "desired access.routing_health approved operator policy"),
-        step("ui-custom-domain", "workers.domains.update", "access.routing_health.hostname", "restore the exact prior Worker custom-domain attachment in a separate plan"),
-        step("reply-routing", "email-routing-settings-enable-email-routing-dns", desired.operator_delivery.reply_domain, "remove only the reply-subdomain routing and restore its prior DNS snapshot"),
-        step("reply-catch-all", "email-routing-routing-rules-update-catch-all-rule", desired.workers.relay_router.script_name, "restore the exact prior subdomain catch-all rule in a separate plan"),
+        step("queue-consumer", "queues consumers create", `${desired.storage.queue} -> ${desired.workers.relay_outbound.script_name}`, "delete the exact new consumer in a separate plan"),
+        readStep("ui-access-application", "zero-trust access applications get", "desired access.routing_health whole-host application"),
+        readStep("ui-access-policies", "zero-trust access policies list", "desired access.routing_health approved operator policy"),
+        blockedStep("ui-custom-domain", "no qualified Worker custom-domain attachment command", "access.routing_health.hostname", "restore the exact prior Worker custom-domain attachment in a separate plan"),
+        step("reply-routing", "email-routing enable", desired.operator_delivery.reply_domain, "remove only the reply-subdomain routing and restore its prior DNS snapshot"),
+        step("reply-catch-all", "email-routing rules catch-all update", desired.workers.relay_router.script_name, "restore the exact prior subdomain catch-all rule in a separate plan"),
       ],
     },
   ],
@@ -151,9 +176,9 @@ const plan = {
     "dirty or drifting source checkout",
     "missing fresh provider snapshot or recovery target",
     "placeholder bootstrap identifier in a downstream Worker config",
-    "credential, profile, catalog, policy, source, config, or provider drift",
+    "credential, profile, command schema, policy, source, config, or provider drift",
     "either relay activation switch is enabled",
-    "cfctl Access application or policy PlanV2 capability remains unresolved",
+    "Cloudflare Access ownership or schema remains unresolved",
   ],
 };
 
@@ -167,7 +192,27 @@ if (outputPath) {
 }
 
 function step(id: string, capability: string, target: string, rollback: string) {
-  return { id, capability, target, effect: "mutation", operation_id: null, plan_hash: null, rollback };
+  const contract = bootstrapCommands.find(row => row.id === capability);
+  const base = { id, capability, target, effect: "mutation", operation_id: null, plan_hash: null, rollback };
+  if (!contract) return base;
+  if (!/^[a-z0-9][a-z0-9_-]{0,62}$/.test(target)) throw new Error("invalid bootstrap resource name");
+  const queue = capability === "queues create";
+  const argv = [...capability.split(" "), queue ? "--queue-name" : "--name", target, "--dry-run"];
+  const request = { ...base, preview_argv: ["cf", ...argv] };
+  if (!previewBootstrap || !previewAccount) return request;
+  const { value } = cfJson(bin, argv, undefined, previewAccount);
+  const url = "https://api.cloudflare.com/client/v4" + contract.path.replace("{account_id}", previewAccount);
+  const body: Record<string, string> = queue ? { queue_name: target } : { name: target };
+  if (capability === "r2 buckets create") body.storageClass = "Standard";
+  if (!cfRecord(value) || value.command !== `cf ${capability}` || value.method !== contract.method ||
+      value.url !== url || value.query || value.bodyKind !== "json" || !cfRecord(value.body) ||
+      Object.keys(value.body).length !== Object.keys(body).length ||
+      !Object.entries(body).every(([k,v]) => value.body[k] === v)) throw new Error("cf bootstrap preview drift");
+  return { ...request, preview_sha256: createHash("sha256").update(JSON.stringify(value)).digest("hex") };
+}
+
+function blockedStep(id: string, reason: string, target: string, rollback: string) {
+  return { id, capability: null, target, effect: "mutation", operation_id: null, plan_hash: null, blocked_reason: reason, rollback };
 }
 
 function readStep(id: string, capability: string, target: string) {
@@ -216,8 +261,13 @@ function assertDarkWorkerConfigs(desired: DesiredState): void {
   const router = wranglerConfig(routerPath);
   assertExactTopLevelKeys(router, routerPath, [
     "name", "main", "compatibility_date", "workers_dev", "send_email", "build", "vars",
-    "d1_databases", "r2_buckets", "queues",
+    "d1_databases", "r2_buckets", "queues", "triggers",
   ]);
+  const routerTriggers = record(router.triggers, `${routerPath} [triggers]`);
+  if (Object.keys(routerTriggers).length !== 1 || !Array.isArray(routerTriggers.crons) ||
+      routerTriggers.crons.length !== 1 || routerTriggers.crons[0] !== "*/10 * * * *") {
+    throw new Error(`${routerPath} must contain exactly the delivery recovery cron`);
+  }
   requireWorkersDevOff(router, routerPath);
   requireExactEmailBinding(router, routerPath);
   assertConfigName(router, routerPath, desired.workers.relay_router.script_name);
@@ -322,147 +372,6 @@ function validHostname(value: string): boolean {
 
 function validOwnedName(value: string): boolean {
   return /^[a-z0-9][a-z0-9._-]{0,127}$/.test(value);
-}
-
-function accessCapabilityDependency() {
-  return {
-    id: "cfctl-access-plan-v2",
-    status: accessCatalog.status,
-    catalog_admission: accessCatalog,
-    desired_state_path: "access.routing_health",
-    required_read_capabilities: [
-      "access-applications-list-access-applications",
-      "access-applications-get-an-access-application",
-      "access-policies-list-access-app-policies",
-      "access-policies-get-an-access-policy",
-    ],
-    ownership: {
-      application_selector: ["application_name", "hostname"],
-      managed_policy_selector: ["policy_name", "operator_group_id"],
-      resolved_provider_ids: ["app_id", "policy_id"],
-      authority: "one_owned_application_and_one_owned_policy_only",
-    },
-    admission: {
-      application: {
-        collection_read: "access-applications-list-access-applications",
-        exact_match: ["application_name", "hostname"],
-        create_when: "zero_exact_and_zero_overlapping_candidates",
-        update_when: "one_exact_and_zero_overlapping_candidates",
-        fail_closed: [
-          "zero_exact_with_ambiguous_existing_candidates",
-          "duplicate_exact_matches",
-          "overlapping_name_or_hostname_selectors",
-          "missing_resolved_app_id_for_update",
-        ],
-      },
-      managed_policy: {
-        collection_read: "access-policies-list-access-app-policies",
-        exact_match: ["policy_name", "operator_group_id"],
-        create_when: "zero_exact_and_zero_overlapping_candidates",
-        update_when: "one_exact_and_zero_overlapping_candidates",
-        fail_closed: [
-          "zero_exact_with_ambiguous_existing_candidates",
-          "duplicate_exact_matches",
-          "overlapping_name_or_operator_group_selectors",
-          "multiple_policies_satisfy_managed_identity",
-          "missing_resolved_policy_id_for_update",
-        ],
-      },
-    },
-    preservation: {
-      unrelated_applications: "outside_reconciliation_authority",
-      unrelated_policies: "preserve_exact_bytes_semantics_and_order",
-      collection_replacement: "forbidden",
-      collection_deletion: "forbidden",
-      required_prior_state: [
-        "owned_application_full_snapshot",
-        "owned_policy_full_snapshot",
-        "unrelated_policy_content_hashes_in_order",
-      ],
-    },
-    required_plan_v2_operations: maildeskAccessOperations(),
-    mutation_proof: {
-      retain: ["operation_id", "content_hash", "app_id", "policy_id", "prior_state_digest"],
-      exact_id_readback: [
-        "access-applications-get-an-access-application:app_id",
-        "access-policies-get-an-access-policy:app_id+policy_id",
-      ],
-      readiness_requires: [
-        "desired_app_state_at_resolved_app_id",
-        "desired_policy_state_at_resolved_app_id_and_policy_id",
-        "unrelated_policy_content_hashes_and_order_unchanged",
-      ],
-      mismatch: "fail_closed",
-    },
-    identity_continuity: {
-      equality: "byte_exact_provider_id",
-      application_create: {
-        source: "application_create.provider_result.app_id",
-        must_equal: [
-          "application_create.status.app_id",
-          "application_create.rollback_target.app_id",
-          "managed_policy.parent.app_id",
-          "application_verification.selector.app_id",
-          "application_verification.result.app_id",
-        ],
-      },
-      application_update: {
-        source: "application_admission.resolved_app_id",
-        must_equal: [
-          "application_update.prior_state.app_id",
-          "application_update.plan.app_id",
-          "application_update.review.app_id",
-          "application_update.approval.app_id",
-          "application_update.apply.app_id",
-          "application_update.status.app_id",
-          "application_update.rollback_target.app_id",
-          "managed_policy.parent.app_id",
-          "application_verification.selector.app_id",
-          "application_verification.result.app_id",
-        ],
-      },
-      policy_create: {
-        parent_source: "retained_application.app_id",
-        parent_must_equal: [
-          "policy_create.plan.app_id",
-          "policy_create.review.app_id",
-          "policy_create.approval.app_id",
-          "policy_create.apply.app_id",
-          "policy_create.status.app_id",
-          "policy_create.rollback_target.app_id",
-          "policy_verification.selector.app_id",
-          "policy_verification.result.app_id",
-        ],
-        source: "policy_create.provider_result.policy_id",
-        must_equal: [
-          "policy_create.status.policy_id",
-          "policy_create.rollback_target.policy_id",
-          "policy_verification.selector.policy_id",
-          "policy_verification.result.policy_id",
-        ],
-      },
-      policy_update: {
-        source: "policy_admission.resolved_app_id+resolved_policy_id",
-        must_equal: [
-          "policy_update.prior_state.app_id+policy_id",
-          "policy_update.plan.app_id+policy_id",
-          "policy_update.review.app_id+policy_id",
-          "policy_update.approval.app_id+policy_id",
-          "policy_update.apply.app_id+policy_id",
-          "policy_update.status.app_id+policy_id",
-          "policy_update.rollback_target.app_id+policy_id",
-          "policy_verification.selector.app_id+policy_id",
-          "policy_verification.result.app_id+policy_id",
-        ],
-      },
-      failure: {
-        absent_or_unequal: "fail_closed",
-        selector_equivalent_wrong_id: "reject",
-        blocks: ["plan_ready", "live_mutation_ready", "post_apply_success", "edge_ready"],
-      },
-    },
-    prohibited_bypasses: ["raw_http", "dashboard", "wrangler"],
-  };
 }
 
 function assertExactTopLevelKeys(config: Record<string, unknown>, path: string, allowed: string[]): void {
@@ -600,12 +509,6 @@ function record(value: unknown, label: string): Record<string, unknown> {
 
 function shaFile(path: string): string {
   return createHash("sha256").update(readFileSync(resolve(root, path))).digest("hex");
-}
-
-function git(...args: string[]): string {
-  const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
-  if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed`);
-  return result.stdout.trim();
 }
 
 function detail(error: unknown): string {
