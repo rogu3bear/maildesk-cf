@@ -16,23 +16,13 @@ tokens and operator addresses out of incident logs and receipts.
    lifecycle (the public default is seven days). Respond before that deadline;
    it is a retention ceiling, not permission to wait seven days. Do not extend
    retention or export content without a separately authorized policy decision.
-3. Check cfctl health and inspect the applicable read/recovery capability:
-
-   ```bash
-   cfctl version --json
-   cfctl doctor --json
-   cfctl agents doctor --json
-   cfctl resolve "read Maildesk current state without mutation" --json
-   ```
-
-   Inspect the resolved capability with `cfctl catalog show` and `cfctl guide`.
-   Bind every read to the exact profile, account and target identifiers. Collect
-   only the bounded evidence needed below. Discovery is not a live read. A
-   missing capability or unsupported projection is a named blocker; preserve
-   the incident and request the needed cfctl surface rather than issuing raw
-   SQL or unreviewed API calls.
+3. Check `cf --version` and the [installed command schemas](cf-contract.md).
+   Recheck `cf accounts get` with the selected credentials. Bind each read to
+   the exact account, zone and target IDs. Obtain only bounded evidence. Record
+   unavailable operations or projections and preserve the incident. Avoid
+   arbitrary SQL and unreviewed calls.
 4. If further processing could increase impact, prepare an exact Worker change
-   through cfctl to disable the affected relay switch. Review and approve that
+   through cf to disable the affected relay switch. Review and approve that
    plan under the incident authority. A disabled ingress switch does not erase
    already accepted Queue jobs or retract mail; separately inspect backlog and
    in-flight attempts. Never use a blanket purge or claim reset as containment.
@@ -67,11 +57,10 @@ it does not record a provider failure or settle another consumer's claim.
 ## Resolve or keep explicitly unresolved
 
 A reconciliation must identify the exact source claim, policy and generation,
-provider/recipient evidence and permitted state change. If cfctl produces a
-plan, inspect its operation ID, content hash, target, diff and verification;
-approve only that plan, run it once and inspect status plus targeted readback.
-If execution is uncertain, retain the operation ID and follow the guide's
-recovery path. Never rerun a consumed plan to see whether it works.
+provider/recipient evidence and permitted state change. Inspect the request,
+target, prior state and recovery steps. Preview it with `cf` where supported.
+Perform only an authorized change and check its exact result by ID. Keep
+ambiguous results for reconciliation. Never repeat a write to test its outcome.
 
 The runtime deliberately provides no “force resend” or raw database repair
 button. When no supported reconciliation capability can represent a proposed

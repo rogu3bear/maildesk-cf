@@ -26,7 +26,7 @@ export interface WorkerRuntimeProvenance {
   expected_artifact_sha256: string;
   claimed_artifact_sha256: string;
   active_version_sha256: string;
-  script_etag_sha256: string;
+  script_etag_sha256: string | null;
   deployment_message_sha256: string;
   metadata_source: string;
   provider_output_retained: false;
@@ -164,7 +164,7 @@ function versionDetail(value: unknown): {
   message: string;
   sourceSha: string;
   artifactSha256: string;
-  scriptEtag: string;
+  scriptEtag: string | null;
   metadataSource: string;
 } {
   if (!isRecord(value) || !isRecord(value.result)) {
@@ -181,6 +181,12 @@ function versionDetail(value: unknown): {
   const match = DEPLOYMENT_MESSAGE.exec(message);
   if (!match) {
     throw new Error("Worker version detail annotation is malformed");
+  }
+  // The official Workers API version representation has no script etag.
+  // Preserve the historical decoder for old responses without inventing a digest.
+  if (Array.isArray(result.bindings) && typeof result.main_module === "string" && !result.resources) {
+    return { versionId: result.id, message, sourceSha: match[1]!, artifactSha256: match[2]!,
+      scriptEtag: null, metadataSource: "cf-workers-versions-get" };
   }
   const script = isRecord(result.resources) && isRecord(result.resources.script)
     ? result.resources.script

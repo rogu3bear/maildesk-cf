@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { canonicalCargoEnvironment } from "../../scripts/build-root";
@@ -9,11 +9,12 @@ const root = resolve(import.meta.dir, "../..");
 test("canonical build environment preserves host reservations and separates final products", () => {
   const root = mkdtempSync(join(tmpdir(), "maildesk-default-root-"));
   try {
-  const env = canonicalCargoEnvironment(root, { DISK_GUARD_RESERVATION: "opaque inherited token", OTHER: "retained" });
-  expect(env.CARGO_TARGET_DIR).toBe(join(root, "target"));
-  expect(env.DISK_GUARD_RESERVATION).toBe("opaque inherited token");
-  expect(env.OTHER).toBe("retained");
-  expect(canonicalCargoEnvironment(root, { CARGO_TARGET_DIR: "target" }).CARGO_TARGET_DIR).toBe(join(root, "target"));
+    const expected = join(realpathSync(root), "target");
+    const env = canonicalCargoEnvironment(root, { DISK_GUARD_RESERVATION: "opaque inherited token", OTHER: "retained" });
+    expect(env.CARGO_TARGET_DIR).toBe(expected);
+    expect(env.DISK_GUARD_RESERVATION).toBe("opaque inherited token");
+    expect(env.OTHER).toBe("retained");
+    expect(canonicalCargoEnvironment(root, { CARGO_TARGET_DIR: "target" }).CARGO_TARGET_DIR).toBe(expected);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -49,4 +50,5 @@ test("workspace and build dependencies use disposable dev and test compiler prof
   expect(manifest.package.metadata.leptos).not.toHaveProperty("separate-front-target-dir");
   const config = Bun.TOML.parse(readFileSync(join(root, ".cargo/config.toml"), "utf8")) as any;
   expect(config.build["target-dir"]).toBe("target");
+  expect(config.build["build-dir"]).toBe("target");
 });

@@ -283,7 +283,7 @@ function main(): void {
     );
     const executeLocal = args.includes("--local");
     if (args.includes("--remote")) {
-      fail("remote policy sync is a protected action; use a reviewed cfctl plan instead");
+      fail("remote policy sync is a protected action; use a reviewed Cloudflare CLI operation");
     }
 
     const policyBytes = readFile(policyPath, "policy");

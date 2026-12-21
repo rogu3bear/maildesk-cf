@@ -89,7 +89,7 @@ assets rather than relying only on edge policy.
 
 The router is the authority for route decisions and reply authorization. Its
 public output must be serializable, auditable, and stable enough for Workers,
-the UI, and `cfctl` verification to consume.
+the UI, and `cf` verification to consume.
 
 The TypeScript Workers load the router as an in-process WebAssembly module.
 `workers/shared/router.ts` owns transport translation only; alias lookup,
@@ -119,7 +119,7 @@ Queues own async delivery and redelivery; provider retry policy must remain expl
 | `EMAIL` | Email Service | operator delivery and authenticated public-identity replies |
 
 The template ships placeholder D1 identifiers. Production provisioning must
-replace them through `cfctl` before `preflight:production` can pass. Preview
+replace them through `cf` before `preflight:production` can pass. Preview
 resources belong in explicit preview/dev flows, not in the production deploy
 path. Inbox-relay production policy is an immutable
 `config/policy/<sha256>.json` object selected by the active D1 policy pointer;

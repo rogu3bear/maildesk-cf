@@ -9,7 +9,7 @@ status: draft
 
 ## Story Context
 
-The first release joins a public Leptos explanation surface to an authenticated operator desk that can present bounded thread state, show routing and reply identity, queue an authorized response, and separate source, local, deploy, and live evidence. Real production configuration remains private and Cloudflare mutation remains governed by cfctl.
+The first release joins a public Leptos explanation surface to an authenticated operator desk that can present bounded thread state, show routing and reply identity, queue an authorized response, and separate source, local, deploy, and live evidence. Real production configuration remains private and Cloudflare mutation remains governed by cf.
 
 ## Happy Path
 

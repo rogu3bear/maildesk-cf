@@ -85,7 +85,7 @@ status: draft
 | Item | Owner | Due | Status | Notes |
 | --- | --- | --- | --- | --- |
 | [ ] Private production preflight passes | Operations | Before plan | Open | No placeholder IDs |
-| [ ] cfctl current-state read and capability guide complete | Operations | Before plan | Open | No mutation yet |
+| [ ] CLI schema checks and account readback complete | Operations | Before plan | Open | No mutation yet |
 | [ ] D1, R2, Queue, Workers, Access, DNS bindings verified | Operations | Before deploy | Open | Live readback |
 | [ ] Previous Worker version and rollback path identified | Operations | Before deploy | Open | Target-specific |
 | [ ] Incident owner and observation window confirmed | Operations | Before deploy | Open | Brief tail/readback |
@@ -106,7 +106,7 @@ status: draft
 - [ ] No unresolved critical/high threat and no unapproved security-policy exclusion.
 - [ ] Authenticated operator scope fails closed; thread and reply authorization tests pass.
 - [ ] Production preflight has no placeholder identifiers or missing required secret names.
-- [ ] The cfctl plan is current, reviewed, and explicitly approved by operation ID.
+- [ ] The exact Cloudflare request and its rollback have been reviewed and authorized.
 - [ ] Rollback target and post-deploy verification are ready.
 
 ### Should Have
@@ -132,7 +132,7 @@ status: draft
 ### Rollback Steps
 
 1. Disable or withdraw the new operator route while preserving the inbound mail path.
-2. Use the target-specific cfctl/Worker rollback plan for the previously verified version.
+2. Use the target-specific cf/Worker rollback plan for the previously verified version.
 3. Verify health, readiness, bindings, and one bounded read path after rollback.
 4. Record the failed evidence plane and required remediation without replaying protected actions.
 

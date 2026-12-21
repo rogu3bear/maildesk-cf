@@ -38,3 +38,36 @@ export function decodePolicyObjectDigest(value: unknown, account: string, bucket
       e.body_returned !== false || !count(e.byte_count) || typeof e.etag !== "string" || !e.etag) return null;
   return digest(e.sha256);
 }
+
+// The only SQL the live collector can issue. Keep private route names, message
+// columns and details out of both the result and the CLI arguments.
+export const POLICY_INVENTORY_SQL = `SELECT
+  r.active_policy_sha256 AS active, r.active_policy_r2_key AS object_key,
+  p.r2_object_key AS revision_key, p.expected_domain_count, p.expected_route_count,
+  (SELECT value FROM policy_projection_state WHERE key='active_policy_sha256') AS projection_policy,
+  (SELECT value FROM policy_projection_state WHERE key='active_desired_state_sha256') AS desired,
+  (SELECT value FROM policy_projection_state WHERE key='active_projection_sha256') AS projection,
+  (SELECT count(DISTINCT domain_id) FROM alias_routes WHERE enabled=1) AS projected_domain_count,
+  (SELECT count(*) FROM alias_routes WHERE enabled=1) AS projected_route_count,
+  ${APPROVED_RELAY_TABLES.map(name => `EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='${name}') AS table_${name}`).join(", ")},
+  ${APPROVED_AUDIT_EVENTS.map(name => `(SELECT count(*) FROM audit_events WHERE action='${name}') AS audit_${name}`).join(", ")}
+FROM runtime_state r JOIN policy_revisions p ON p.policy_sha256=r.active_policy_sha256
+WHERE r.singleton=1 LIMIT 2`;
+
+export function decodeCfQuery(value: unknown, databaseId: string) {
+  if (!Array.isArray(value) || value.length !== 1 || !record(value[0]) || value[0].success !== true ||
+      !Array.isArray(value[0].results) || value[0].results.length !== 1 || !record(value[0].results[0])) return null;
+  const row = value[0].results[0];
+  if (APPROVED_RELAY_TABLES.some(name => ![0, 1].includes(row["table_" + name] as number))) return null;
+  const tables = Object.fromEntries(APPROVED_RELAY_TABLES.map(name => [name, row["table_" + name] === 1]));
+  return decodeD1Evidence({ adapter: "workspace_d1_evidence_v1", success: true, database_id: databaseId,
+    provider_output_retained: false, body_returned: false, evidence: {
+      schema_version: 1, body_returned: false, immutable_policy_object_key: row.object_key, revision_r2_key: row.revision_key,
+      active_policy_digest: `sha256:${row.active}`, projection_policy_sha256: `sha256:${row.projection_policy}`,
+      desired_state_digest: `sha256:${row.desired}`, semantic_projection_digest: `sha256:${row.projection}`,
+      expected_domain_count: row.expected_domain_count, projected_domain_count: row.projected_domain_count,
+      expected_route_count: row.expected_route_count, projected_route_count: row.projected_route_count,
+      approved_table_presence: tables, approved_schema_present: Object.values(tables).every(Boolean),
+      audit_event_counts: Object.fromEntries(APPROVED_AUDIT_EVENTS.map(name => [name, row["audit_" + name]])),
+    } }, databaseId);
+}

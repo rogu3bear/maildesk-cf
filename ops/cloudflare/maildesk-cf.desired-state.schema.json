@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://example.com/maildesk-cf/cfctl/maildesk-cf.desired-state.schema.json",
-  "title": "maildesk-cf cfctl desired state",
+  "$id": "https://example.com/maildesk-cf/cf/maildesk-cf.desired-state.schema.json",
+  "title": "maildesk-cf cf desired state",
   "type": "object",
   "additionalProperties": false,
   "required": ["project", "domains", "workers", "access", "storage", "operator_delivery", "sender", "verification"],

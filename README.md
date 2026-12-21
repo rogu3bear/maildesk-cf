@@ -12,7 +12,7 @@ domain identities.
 `maildesk-cf` is an optional extension in a Cloudflare-native stack:
 
 - use it alone when you need a mail desk;
-- use `cfctl` to provision and verify Cloudflare account state;
+- use `cf` to provision and verify Cloudflare account state;
 - use `leptos-cf` conventions when building the operator UI;
 - keep the router core independent, testable, and reusable.
 
@@ -57,7 +57,7 @@ maildesk-cf/
     shared/router.ts    # TypeScript boundary around the Rust WASM router
   migrations/           # D1 schema
   ops/
-    cfctl/              # cfctl desired-state and surface notes
+    cloudflare/         # desired state, migration inventory and verification
   config/
     policy.example.json # documentation-safe policy fixture
   docs/
@@ -67,21 +67,22 @@ maildesk-cf/
     check-template.sh   # local template hygiene checks
 ```
 
-## Required Dependency
+## Cloudflare setup
 
-`cfctl` is required for production provisioning and verification. It should own:
+Production setup and verification use the official [Cloudflare CLI](https://developers.cloudflare.com/cf/get-started/).
+Template checks work offline without a Cloudflare account. Keep the project’s
+Wrangler files for builds and binding declarations.
 
-- Email Routing rules;
-- Worker deployment and bindings;
-- D1 databases and migrations;
-- R2 buckets;
-- Queues;
-- secrets;
-- DNS and sender authentication records;
-- verification receipts.
+```bash
+npm install --global cf
+cf --version
+bun run check:cf-provisioning -- --installed --installed-access --desired-state config/desired-state.example.json --json
+```
 
-This template may include `wrangler.toml` placeholders for local development,
-but account mutation should flow through `cfctl`.
+For a real instance, follow [Cloudflare setup and verification](docs/operations/cf-contract.md)
+to enroll a named profile or supply a scoped token, bind the account, preview
+resources and verify live state. A successful schema check proves local CLI
+compatibility only.
 
 ## Router Contract
 
@@ -112,7 +113,7 @@ Inbox relay uses three isolated deployment targets: the Email router at
 `wrangler.mail-router.toml`, the queue-only outbound consumer at
 `wrangler.mail-outbound.toml`, and the D1-plus-assets routing-health UI
 at `wrangler.routing-health.toml`. Production resource creation remains
-governed by `cfctl`; these files document and typecheck the app-side binding
+governed by `cf`; these files document and typecheck the app-side binding
 boundary. The D1-only `wrangler.d1-preview.toml` is not deployable as a Worker;
 it gives preview migration rehearsal a separate governed config and operation
 identity without binding preview storage to any production Worker.
@@ -273,10 +274,10 @@ cargo test --workspace --all-features
 cargo clippy --all-targets -- -D warnings
 bun run typecheck
 bun run sync:route-policy
-CFCTL_BIN=/path/to/cfctl bun run receipt:maildesk -- --summary var/maildesk-receipt-summary.json
-CFCTL_BIN=/path/to/cfctl bun run collect:maildesk-evidence -- --out var/maildesk-live-evidence.json
+CF_BIN=/path/to/cf bun run receipt:maildesk -- --summary var/maildesk-receipt-summary.json
+CF_BIN=/path/to/cf bun run collect:maildesk-evidence -- --out var/maildesk-live-evidence.json
 bun run verify:maildesk
-bun run check:cfctl-provisioning
+bun run check:cf-provisioning
 bun run plan:dark
 bun run plan:maildesk-proofs -- --receipt var/maildesk-receipt.json
 bun run check:maildesk-closeout -- --env-file .dev.vars --summary var/maildesk-receipt-summary.json --redact-sensitive --json
@@ -324,50 +325,30 @@ boundary and trade-offs.
 `bun run verify:maildesk` emits the horizontal domain matrix for policy,
 desired-state, and optional live evidence. See
 [docs/operations/horizontal-verifier.md](docs/operations/horizontal-verifier.md).
-`bun run check:cfctl-provisioning` validates the public desired-state fixture
-and emits the non-performing cfctl v2 discovery plus PlanV2 lifecycle handoff.
-It proves this checkout has a provisioning-lane input; it does not install
-`cfctl`, supply account credentials, approve a plan, run a plan, or mutate
-Cloudflare.
-`bun run plan:dark` emits the two-stage, source-hash-bound dark-deployment
-blueprint described in
-[docs/operations/dark-deployment.md](docs/operations/dark-deployment.md). It
-does not create child operation IDs or perform any Cloudflare action.
-`bun run receipt:maildesk` runs the non-mutating collect, verify, and proof-plan
-workflow and writes the receipt artifacts under `var/`. Pass
-`--summary <path>` to persist the compact readiness handoff JSON. The receipt,
-proof plan, and summary carry one body-free Git HEAD/tree/dirty binding so a
-protected consumer can reject stale, mismatched, or uncommitted candidates. Pass
-`--plan-manifest <path> --require-plan-ready` when the receipt should also prove
-that every Cloudflare sender-domain blocker has an exact reviewed PlanV2
-operation.
-`bun run collect:maildesk-evidence` builds that optional evidence file from
-available readbacks without mutating Cloudflare. Sender-domain readback follows
-the desired-state sender mode: Cloudflare Email Service uses `cfctl` evidence,
-Resend uses Resend provider readback, and `disabled` skips outbound provider
-readback.
-`bun run plan:maildesk-proofs` turns receipt gaps into a minimal proof plan.
-`bun run check:maildesk-closeout` joins production preflight, the compact
-receipt summary, and sender-domain PlanV2 dry-run state into one non-mutating
-closeout gate. It exits non-zero until instance, edge, and mail readiness are
-actually proven. Pass `--env-file .dev.vars` when production-only values live
-in the ignored local env file instead of the shell environment. Pass
-`--refresh-acks` when the closeout should refresh the sender-domain PlanV2
-manifest before dry-running it. Pass `--redact-sensitive`
-with `--json` for shareable summaries that keep counts and blocker kinds
-without printing sender domains or operation lifecycle commands. PlanV2 does
-not expose an ambient preview-cleanup lane; an unwanted draft is retired only
-through its exact reviewed operation ID. Closeout JSON also
-includes aggregate `protected_actions` counts, required confirmation flags, and
-sanitized `protected_command_handoff` argv arrays for the next sender-domain
-apply and live-probe handoffs.
-`bun run refresh:maildesk-acks` resolves exact zones and creates Cloudflare
-Email Service sender-domain PlanV2 operations from typed proof-plan requests;
-it never approves or runs them. Resend sender-domain blockers do not produce
-Cloudflare plans. `bun run apply:maildesk-acks` dry-runs reviewed PlanV2
-lifecycles by default and requires `--execute --confirm-plan` before it invokes
-show/approve/run/status for one operation. More than one selected operation also
-requires `--confirm-bulk-plan`.
+`bun run check:cf-provisioning` validates the public desired-state fixture
+and lists the required `cf schema` checks. `bun run plan:dark` builds the
+[source-bound blueprint](docs/operations/dark-deployment.md). With an explicit
+account, `bun run preview:bootstrap` also checks six `cf --dry-run` requests
+for D1, R2 and Queues. Neither command applies changes.
+
+`bun run collect:maildesk-evidence` reads provider state. Sender evidence
+follows the configured provider. `bun run receipt:maildesk` combines collection,
+verification and proof planning under `var/`. Pass `--summary <path>` to save
+the compact Git HEAD, tree, dirty state and readiness report. Missing proof,
+including a missing immutable policy digest or mail receipt, keeps acceptance
+open. `bun run plan:maildesk-proofs` lists the remaining gaps.
+
+`bun run check:maildesk-closeout` combines production preflight, receipts and
+sender preview status. Use `--env-file .dev.vars` for local configuration and
+`--json --redact-sensitive` for a shareable summary. `--refresh-acks` requests
+fresh previews. Closeout exits nonzero until instance, edge and mail are proven.
+
+`bun run refresh:maildesk-acks` checks zones and saves expiring local
+Cloudflare sender previews. `bun run apply:maildesk-acks` reviews the manifest
+locally by default. Execution requires its reviewed `--manifest-sha256`,
+`--execute --confirm-plan` and, for multiple operations, `--confirm-bulk-plan`.
+See the [sender safeguards](docs/operations/cf-contract.md#sender-domains).
+
 `bun run send:maildesk-probes` dry-runs targeted inbound probes locally by
 default and requires `--execute --confirm-live-send --inbound-provider resend`
 before it sends mail through Resend. Its reply-API proof mode additionally
@@ -404,7 +385,7 @@ bun run preflight:production -- --env-file .dev.vars
 ```
 
 Production preflight checks the installed read-capability contract, required
-Cloudflare/cfctl inputs, policy validity,
+Cloudflare account and CLI inputs, policy validity,
 and placeholder Cloudflare resource IDs before any account mutation.
 The env-file loader accepts only repo-local files, fills missing variables, and
 does not print secret values.
@@ -437,15 +418,8 @@ setup, capability compatibility, identity authorization and recovery to direct
 checks. The [recovery runbook](docs/operations/recovery.md) distinguishes safely
 unsent work, ambiguous sends and accepted results whose cleanup failed.
 
-Before provisioning, check the installed catalog without reading account state:
-
-```bash
-bun run check:cfctl-provisioning -- --installed --desired-state config/desired-state.example.json --json
-```
-
-A passing result establishes the consumed read-capability contract only.
-Mutation planning, account permissions, deployment and mail receipts remain
-separate gates. Production preflight includes this compatibility check.
+Production preflight checks the installed command schemas and authenticated
+account. Resource permissions, deployment and mail receipts require separate proof.
 
 ## Explicit ordinary reply activation
 

@@ -12,7 +12,7 @@ import {
   type PlanLifecycle,
   type SenderDomainPlanRequest,
   type SenderDomainVerifyRequest,
-} from "./cfctl-v2-command-contract";
+} from "./cf-command-contract";
 
 interface Receipt {
   candidate?: GitCandidate;
@@ -126,7 +126,7 @@ if (jsonOutput) {
 
 if (requirePlanReady && senderDomainPlans.missing > 0) {
   console.error(
-    `sender-domain PlanV2 operations are not ready: missing ${senderDomainPlans.missing} of ${senderDomainPlans.blocked}`,
+    `sender-domain reviewed previews are not ready: missing ${senderDomainPlans.missing} of ${senderDomainPlans.blocked}`,
   );
   process.exit(1);
 }
@@ -293,7 +293,7 @@ function senderDomainRepairCommands(domain: string): SenderDomainRepairCommands 
     ...(preparedPlan
       ? {
           operation_id: preparedPlan.operation_id,
-          lifecycle: planLifecycle(preparedPlan.operation_id),
+          lifecycle: planLifecycle(domain),
         }
       : {}),
   };

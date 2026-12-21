@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { inheritedBuildStdio } from "./inherited-build-stdio";
 import { spawnSync } from "node:child_process";
 import { collectGitCandidate, type GitCandidate } from "./git-candidate";
 
@@ -52,7 +53,8 @@ if (!skipCollect) {
     evidencePath,
     ...forwardValue("--policy"),
     ...forwardValue("--desired-state"),
-    ...forwardValue("--cfctl"),
+    ...forwardValue("--cf"),
+    ...forwardValue("--profile"),
     ...forwardValue("--readyz-url"),
     ...forwardValue("--google-admin"),
     ...forwardPresentValue("--scope-manifest"),
@@ -166,7 +168,7 @@ function forwardPresentValue(name: string): string[] {
 }
 
 function runInherited(label: string, commandArgs: string[]): void {
-  const result = spawnSync("bun", commandArgs, { cwd: root, stdio: "inherit" });
+  const result = spawnSync("bun", commandArgs, { cwd: root, stdio: inheritedBuildStdio("inherit") });
   if (result.status !== 0) {
     console.error(`${label} failed`);
     process.exit(result.status ?? 1);
@@ -174,7 +176,7 @@ function runInherited(label: string, commandArgs: string[]): void {
 }
 
 function runCaptured(label: string, commandArgs: string[]): { status: number; stdout: string } {
-  const result = spawnSync("bun", commandArgs, { cwd: root, encoding: "utf8" });
+  const result = spawnSync("bun", commandArgs, { cwd: root, stdio: inheritedBuildStdio(), encoding: "utf8" });
   if (result.stderr) process.stderr.write(result.stderr);
   if (!result.stdout) {
     console.error(`${label} produced no output`);

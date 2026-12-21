@@ -14,8 +14,8 @@ body-free delivery/recovery evidence justify operating a relay. A generic
 helpdesk offers its own inbox and workflow; this template deliberately keeps
 the existing operator inbox. This is a product hypothesis, not validated demand.
 
-Rust routing is locally testable. cfctl owns account mutations and their
-receipts. Stable D1 claims distinguish unsent work from ambiguous sends; R2
+Rust routing is locally testable. Operators use the official Cloudflare CLI to
+preview changes and verify account state. Stable D1 claims distinguish unsent work from ambiguous sends; R2
 retains bounded recovery content. None of these alone establishes inbox receipt.
 
 ## Supported and compatibility modes

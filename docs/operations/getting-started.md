@@ -12,12 +12,9 @@ version from Cargo.lock and installs it in the ignored repository-local
 permission on a fresh machine. No sibling checkout or private strategy file is
 required. Dependency lockfiles and build manifests bind resolved versions.
 
-Install cfctl through its supported public distribution before account work.
-Use `cfctl version --json`, `cfctl doctor --json`, and
-`cfctl agents doctor --json`; import credentials only through the account-bound
-`cfctl auth import-api-token` protected-input interface. See `AGENTS.md` for
-standing token-lifecycle authority. The public template includes no credentials
-or external rotation engine.
+For account work install the [official Cloudflare CLI](https://developers.cloudflare.com/cf/get-started/)
+with `npm install --global cf`. See [Cloudflare setup](cf-contract.md) for
+named profiles, scoped tokens and exact account selection.
 
 ## 1. Initialize Names
 
@@ -28,7 +25,7 @@ scripts/init.sh acme-maildesk
 Use a 1–48 character lowercase kebab-case project name. Initialization refuses
 missing, non-writable or symlinked inputs and provider-bound Wrangler configs
 before changing files. The script rewrites template
-identifiers in public source files. Stable dotted schema filenames and cfctl
+identifiers in public source files. Stable dotted schema filenames and Maildesk
 operation IDs retain their public namespace. It does not provision Cloudflare resources.
 
 ## 2. Review Policy
@@ -49,26 +46,17 @@ Define:
 
 The router should pass tests before edge adapters are connected.
 
-## 3. Provision With cfctl
-
-Use `cfctl` for Cloudflare account resources:
+## 3. Check Cloudflare setup
 
 ```bash
-bun run check:cfctl-provisioning -- --installed
-cfctl version --json
-cfctl doctor --json
-cfctl agents doctor --json
-cfctl resolve "read Maildesk current state for config/desired-state.example.json without mutation" --json
+cf --version
+bun run check:cf-provisioning -- --installed --installed-access --desired-state config/desired-state.example.json --json
 ```
 
-`bun run check:cfctl-provisioning` is local and non-mutating. It proves the
-desired-state file satisfies the app-side contract before live capability
-resolution or account planning.
-
-Resolve and guide each required capability. Bind live calls to an explicit
-profile and account. For a mutation, inspect the resulting operation with
-`cfctl plans show`; approval, execution, status, and verification remain
-separate steps. Never substitute ad hoc Cloudflare API calls.
+This checks the installed command schemas offline. After selecting an explicit
+account and preparing private desired state, follow the
+[preview and readback steps](cf-contract.md#preview-setup). Production
+preflight and review must precede provider changes.
 
 ## 4. Run Local Checks
 

@@ -1,17 +1,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { spawnSync } from "node:child_process";
-import { inheritedBuildStdio } from "./inherited-build-stdio";
+import { cfExecutable } from "./cf-profile-contract";
 import { isSenderMode, senderModeOrDefault, type SenderMode } from "./sender-mode";
 import {
-  CFCTL_COMMAND_CONTRACT_VERSION,
+  bootstrapCommands, inspectSchemas,
   provisioningDiscoveryCommands,
   maildeskReadContracts,
-  maildeskPrivateReadContracts,
-  incompatibleMaildeskRead,
-  maildeskAccessOperations,
+  accessRequirements,
   discoverMaildeskAccess,
-} from "./cfctl-v2-command-contract";
+} from "./cf-schema";
 import {
   isRepositoryRelativePath,
   canonicalWorkerConfigFailure,
@@ -99,7 +96,7 @@ async function main(): Promise<void> {
 const root = resolve(import.meta.dir, "..");
 const args = process.argv.slice(2);
 const jsonOutput = args.includes("--json");
-const schemaPath = "ops/cfctl/maildesk-cf.desired-state.schema.json";
+const schemaPath = "ops/cloudflare/maildesk-cf.desired-state.schema.json";
 const desiredStatePath = resolve(root, argValue("--desired-state") ?? defaultDesiredStatePath());
 const desiredStateDisplayPath = relativePath(desiredStatePath);
 const failures: string[] = [];
@@ -115,30 +112,9 @@ const installedReadContracts = failures.length === 0 && desiredState ? maildeskR
   senderDomains: desiredState?.sender?.mode === "cloudflare_email_service",
   darkAcceptance: true,
 }) : [];
-if (failures.length === 0) {
-  try {
-    const pack = Bun.TOML.parse(readFileSync(resolve(root, ".cfctl/operations/d1-evidence.toml"), "utf8")) as { operation?: Array<{ id?: string; projection?: string }> };
-    const operations = pack.operation?.filter(operation => operation.projection === "maildesk_v1") ?? [];
-    if (operations.length !== 1 || !operations[0]?.id) throw new Error("one Maildesk D1 operation required");
-    installedReadContracts.push(...maildeskPrivateReadContracts(operations[0].id));
-  } catch { failures.push("missing or malformed .cfctl/operations/d1-evidence.toml"); }
-}
+const bin = cfExecutable(argValue("--cf"));
 if (args.includes("--installed") && failures.length === 0) {
-  for (const contract of installedReadContracts) {
-    const call = spawnSync(process.env.CFCTL_BIN ?? "cfctl", ["catalog", "show", contract.id, "--json"], {
-      cwd: root, env: process.env, encoding: "utf8", timeout: 10_000, stdio: inheritedBuildStdio(),
-    });
-    if (call.status !== 0) {
-      failures.push(`${contract.id}: catalog discovery failed; inspect cfctl catalog show and guide`);
-      continue;
-    }
-    try {
-      const incompatible = incompatibleMaildeskRead(contract, JSON.parse(call.stdout));
-      if (incompatible) failures.push(incompatible);
-    } catch {
-      failures.push(`${contract.id}: catalog returned malformed JSON`);
-    }
-  }
+  failures.push(...inspectSchemas([...installedReadContracts, ...bootstrapCommands], bin));
 }
 
 if (failures.length > 0 || !desiredState) {
@@ -148,9 +124,9 @@ if (failures.length > 0 || !desiredState) {
   process.exit(1);
 }
 
-const accessCatalog = discoverMaildeskAccess(args.includes("--installed-access"));
-if (accessCatalog.failures.length) {
-  for (const failure of accessCatalog.failures) console.error(`fail: ${failure}`);
+const accessSchemas = discoverMaildeskAccess(args.includes("--installed-access"), bin);
+if (accessSchemas.failures.length) {
+  for (const failure of accessSchemas.failures) console.error(`fail: ${failure}`);
   process.exit(1);
 }
 
@@ -163,28 +139,21 @@ const receipt = {
     live_mutation_ready: false,
     installed_read_contract_ready: args.includes("--installed") ? true : null,
   },
-  cfctl_handoff: {
-    schema_version: CFCTL_COMMAND_CONTRACT_VERSION,
-    discovery_commands: provisioningDiscoveryCommands(desiredStateDisplayPath),
-    read_contract: {
-      profile: "explicit",
-      account: "selected_profile_account",
-      capability: "resolved_and_catalog_inspected",
-      envelope: "ResultEnvelopeV2",
-    },
+  cf_handoff: {
+    schema_version: 3,
+    discovery_commands: provisioningDiscoveryCommands([...installedReadContracts, ...bootstrapCommands]),
+    read_contract: { profile: "explicit", account: "CLOUDFLARE_ACCOUNT_ID", output: "JSON", pagination: "stderr result_info" },
     mutation_contract: {
-      plan: "cfctl call creates one hash-bound PlanV2 operation",
-      review: "inspect the exact operation with cfctl plans show",
-      approval: "approve the reviewed operation id with cfctl plans approve",
-      execution: "run the approved operation id with cfctl plans run",
-      verification: "inspect cfctl plans status and perform the capability-specific readback",
+      preview: "inspect cf --dry-run for the exact target and body",
+      execution: "apply only a reviewed request and preserve the previous state",
+      verification: "read back the same resource and compare the intended change",
     },
-    access_capability_contract: accessCapabilityContract(),
+    access_capability_contract: { status: "external_dependency", ...accessRequirements(accessSchemas) },
     required_read_contracts: installedReadContracts,
   },
   resources: resourceSummary(desiredState),
   protected_actions: [
-    "approval and execution of a reviewed PlanV2 operation id",
+    "applying a reviewed Cloudflare CLI request",
     "targeted inbound or outbound live mail probes",
   ],
   outside_checkout_blockers: outsideCheckoutBlockers(),
@@ -193,11 +162,11 @@ const receipt = {
 if (jsonOutput) {
   console.log(JSON.stringify(receipt, null, 2));
 } else {
-  console.log("cfctl v2 Maildesk provisioning contract ready");
+  console.log("Cloudflare CLI Maildesk provisioning contract ready");
   console.log(`schema ${receipt.schema_path}`);
   console.log(`desired_state ${receipt.desired_state_path}`);
   console.log("");
-  for (const command of receipt.cfctl_handoff.discovery_commands) {
+  for (const command of receipt.cf_handoff.discovery_commands) {
     console.log(command.argv.join(" "));
   }
   console.log("");
@@ -494,154 +463,14 @@ function emailRoutingAliases(desired: DesiredState): string[] {
 
 function outsideCheckoutBlockers(): string[] {
   return [
-    "install or update cfctl with the required v2 catalog capabilities",
-    "check installed cfctl closed Access capabilities with --installed-access, then admit exact ownership evidence",
+    "install the official Cloudflare CLI and inspect its command schemas",
+    "check installed cf Access schemas with --installed-access, then admit exact ownership evidence",
     "copy config/desired-state.example.json to config/desired-state.local.json and replace reserved examples with a real Cloudflare account and domain",
-    "run cfctl version, doctor, and agents doctor before governed discovery",
-    "bind every live call to an explicit profile, selected account, capability, and exact selectors",
-    "review the immutable PlanV2 operation before approval and execution",
+    "run cf --version and check the selected account with cf accounts get",
+    "bind every live call to selected credentials, account, command and exact selectors",
+    "review each dry-run, its target and its rollback before execution",
     "run capability-specific post-change readback and targeted mail proof after mutation",
   ];
-}
-
-function accessCapabilityContract() {
-  return {
-    status: "external_dependency",
-    catalog_admission: accessCatalog,
-    desired_state_path: "access.routing_health",
-    required_read_capabilities: [
-      "access-applications-list-access-applications",
-      "access-applications-get-an-access-application",
-      "access-policies-list-access-app-policies",
-      "access-policies-get-an-access-policy",
-    ],
-    ownership: {
-      application_selector: ["application_name", "hostname"],
-      managed_policy_selector: ["policy_name", "operator_group_id"],
-      resolved_provider_ids: ["app_id", "policy_id"],
-      authority: "one_owned_application_and_one_owned_policy_only",
-    },
-    admission: {
-      application: {
-        collection_read: "access-applications-list-access-applications",
-        exact_match: ["application_name", "hostname"],
-        create_when: "zero_exact_and_zero_overlapping_candidates",
-        update_when: "one_exact_and_zero_overlapping_candidates",
-        fail_closed: [
-          "zero_exact_with_ambiguous_existing_candidates",
-          "duplicate_exact_matches",
-          "overlapping_name_or_hostname_selectors",
-          "missing_resolved_app_id_for_update",
-        ],
-      },
-      managed_policy: {
-        collection_read: "access-policies-list-access-app-policies",
-        exact_match: ["policy_name", "operator_group_id"],
-        create_when: "zero_exact_and_zero_overlapping_candidates",
-        update_when: "one_exact_and_zero_overlapping_candidates",
-        fail_closed: [
-          "zero_exact_with_ambiguous_existing_candidates",
-          "duplicate_exact_matches",
-          "overlapping_name_or_operator_group_selectors",
-          "multiple_policies_satisfy_managed_identity",
-          "missing_resolved_policy_id_for_update",
-        ],
-      },
-    },
-    preservation: {
-      unrelated_applications: "outside_reconciliation_authority",
-      unrelated_policies: "preserve_exact_bytes_semantics_and_order",
-      collection_replacement: "forbidden",
-      collection_deletion: "forbidden",
-      required_prior_state: [
-        "owned_application_full_snapshot",
-        "owned_policy_full_snapshot",
-        "unrelated_policy_content_hashes_in_order",
-      ],
-    },
-    required_plan_v2_operations: maildeskAccessOperations(),
-    mutation_proof: {
-      retain: ["operation_id", "content_hash", "app_id", "policy_id", "prior_state_digest"],
-      exact_id_readback: [
-        "access-applications-get-an-access-application:app_id",
-        "access-policies-get-an-access-policy:app_id+policy_id",
-      ],
-      readiness_requires: [
-        "desired_app_state_at_resolved_app_id",
-        "desired_policy_state_at_resolved_app_id_and_policy_id",
-        "unrelated_policy_content_hashes_and_order_unchanged",
-      ],
-      mismatch: "fail_closed",
-    },
-    identity_continuity: {
-      equality: "byte_exact_provider_id",
-      application_create: {
-        source: "application_create.provider_result.app_id",
-        must_equal: [
-          "application_create.status.app_id",
-          "application_create.rollback_target.app_id",
-          "managed_policy.parent.app_id",
-          "application_verification.selector.app_id",
-          "application_verification.result.app_id",
-        ],
-      },
-      application_update: {
-        source: "application_admission.resolved_app_id",
-        must_equal: [
-          "application_update.prior_state.app_id",
-          "application_update.plan.app_id",
-          "application_update.review.app_id",
-          "application_update.approval.app_id",
-          "application_update.apply.app_id",
-          "application_update.status.app_id",
-          "application_update.rollback_target.app_id",
-          "managed_policy.parent.app_id",
-          "application_verification.selector.app_id",
-          "application_verification.result.app_id",
-        ],
-      },
-      policy_create: {
-        parent_source: "retained_application.app_id",
-        parent_must_equal: [
-          "policy_create.plan.app_id",
-          "policy_create.review.app_id",
-          "policy_create.approval.app_id",
-          "policy_create.apply.app_id",
-          "policy_create.status.app_id",
-          "policy_create.rollback_target.app_id",
-          "policy_verification.selector.app_id",
-          "policy_verification.result.app_id",
-        ],
-        source: "policy_create.provider_result.policy_id",
-        must_equal: [
-          "policy_create.status.policy_id",
-          "policy_create.rollback_target.policy_id",
-          "policy_verification.selector.policy_id",
-          "policy_verification.result.policy_id",
-        ],
-      },
-      policy_update: {
-        source: "policy_admission.resolved_app_id+resolved_policy_id",
-        must_equal: [
-          "policy_update.prior_state.app_id+policy_id",
-          "policy_update.plan.app_id+policy_id",
-          "policy_update.review.app_id+policy_id",
-          "policy_update.approval.app_id+policy_id",
-          "policy_update.apply.app_id+policy_id",
-          "policy_update.status.app_id+policy_id",
-          "policy_update.rollback_target.app_id+policy_id",
-          "policy_verification.selector.app_id+policy_id",
-          "policy_verification.result.app_id+policy_id",
-        ],
-      },
-      failure: {
-        absent_or_unequal: "fail_closed",
-        selector_equivalent_wrong_id: "reject",
-        blocks: ["plan_ready", "live_mutation_ready", "post_apply_success", "edge_ready"],
-      },
-    },
-    prohibited_bypasses: ["raw_http", "dashboard", "wrangler"],
-  };
 }
 
 function validOwnedName(value: string): boolean {

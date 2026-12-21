@@ -1,6 +1,7 @@
-import { cfctlExecutable } from "./cfctl-profile-contract";
+import { cfExecutable } from "./cf-profile-contract";
 import { existsSync, readFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
+import { inheritedBuildStdio } from "./inherited-build-stdio";
 import { spawnSync } from "node:child_process";
 import { loadEnvFile } from "./env-file";
 
@@ -25,6 +26,8 @@ interface ReceiptSummary {
 }
 
 interface AckDryRunSummary {
+  failed?: boolean;
+  manifest_sha256?: string;
   mode?: string;
   ready_count?: number;
   executed_count?: number;
@@ -94,7 +97,7 @@ const summaryPath =
 const ackManifestPath =
   argValue("--plan-manifest") ?? "var/proof/maildesk-sender-domain-plan-manifest.local.json";
 const planPath = argValue("--plan") ?? "var/maildesk-proof-plan.json";
-const cfctlBin = cfctlExecutable(argValue("--cfctl"));
+const cfBin = cfExecutable(argValue("--cf"));
 const refreshAcks = args.includes("--refresh-acks");
 const skipAckDryRun = args.includes("--skip-ack-dry-run");
 const skipProductionPreflight = args.includes("--skip-production-preflight");
@@ -107,23 +110,23 @@ const productionPreflight = !envFileValid
     ? null
     : runProductionPreflight();
 const ackRefresh = envFileValid && refreshAcks
-  ? runAckRefresh(planPath, ackManifestPath, cfctlBin)
+  ? runAckRefresh(planPath, ackManifestPath, cfBin)
   : null;
 const ackDryRun =
   !envFileValid || skipAckDryRun || !existsSync(resolve(root, ackManifestPath))
     ? null
-    : runAckDryRun(ackManifestPath, cfctlBin);
+    : runAckDryRun(ackManifestPath, cfBin);
 const blockers = buildBlockers(summary, productionPreflight, ackRefresh, ackDryRun);
 const protectedActions = buildProtectedActions(summary, ackDryRun);
 const protectedCommandHandoff = buildProtectedCommandHandoff(
   protectedActions,
   ackManifestPath,
   planPath,
-  cfctlBin,
+  cfBin,
 );
 const ready =
   blockers.length === 0 &&
-  productionPreflight?.ok !== false &&
+  productionPreflight?.ok === true &&
   summary.local_truth_ok === true &&
   summary.live_evidence_present === true &&
   summary.edge_ready === true &&
@@ -200,6 +203,8 @@ function buildBlockers(
 ): Blocker[] {
   const blockers: Blocker[] = [];
 
+  if (!preflight) blockers.push({ kind: "production_preflight_skipped" });
+  if (ack?.failed) blockers.push({ kind: "sender_domain_plan_dry_run_failed" });
   if (preflight?.ok === false) {
     for (const failure of preflight.failures) {
       blockers.push({ kind: "production_preflight", detail: failure });
@@ -270,7 +275,7 @@ function buildProtectedActions(
     sender_domain_apply: {
       count: senderDomainCount,
       dry_run_ready_count: ack?.ready_count ?? 0,
-      required_flags: ["--execute", "--confirm-plan"],
+      required_flags: ["--manifest-sha256", "--execute", "--confirm-plan"],
       bulk_confirmation_required: senderDomainCount > 1,
       bulk_confirmation_flag: senderDomainCount > 1 ? "--confirm-bulk-plan" : null,
     },
@@ -293,10 +298,10 @@ function buildProtectedCommandHandoff(
   actions: ProtectedActionsSummary,
   manifestPath: string,
   proofPlanPath: string,
-  cfctl: string | undefined,
+  cf: string | undefined,
 ): ProtectedCommandHandoffSummary {
   return {
-    sender_domain_apply: senderDomainApplyCommands(actions.sender_domain_apply, manifestPath, cfctl),
+    sender_domain_apply: senderDomainApplyCommands(actions.sender_domain_apply, manifestPath, cf),
     inbound_probe: inboundProbeCommands(actions.inbound_probe, proofPlanPath),
     outbound_reply_probe: outboundReplyProbeCommands(actions.outbound_reply_probe, proofPlanPath),
   };
@@ -305,7 +310,7 @@ function buildProtectedCommandHandoff(
 function senderDomainApplyCommands(
   action: ProtectedActionHandoff,
   manifestPath: string,
-  cfctl: string | undefined,
+  cf: string | undefined,
 ): ProtectedCommandHandoff | null {
   if (action.count <= 0) return null;
   const manifestArg = commandPath(manifestPath);
@@ -316,17 +321,19 @@ function senderDomainApplyCommands(
     "--",
     "--manifest",
     manifestArg,
-    ...(cfctl ? ["--cfctl", cfctl] : []),
+    ...(cf ? ["--cf", cf] : []),
   ];
   const dryRunOne = [...base, "--limit", "1", "--json"];
-  const canExecute = (action.dry_run_ready_count ?? 0) > 0;
+  const canExecute = (action.dry_run_ready_count ?? 0) > 0 && Boolean(ackDryRun?.manifest_sha256);
+  const reviewed = ["--manifest-sha256", ackDryRun?.manifest_sha256 ?? ""];
   const executeOne = canExecute
-    ? [...base, "--execute", "--confirm-plan", "--limit", "1", "--json"]
+    ? [...base, ...reviewed, "--execute", "--confirm-plan", "--limit", "1", "--json"]
     : null;
   const executeAll =
     canExecute && action.count > 1
       ? [
           ...base,
+          ...reviewed,
           "--execute",
           "--confirm-plan",
           "--confirm-bulk-plan",
@@ -419,7 +426,7 @@ function outboundReplyProbeCommands(
 function runAckRefresh(
   planPath: string,
   manifestPath: string,
-  cfctl: string | undefined,
+  cf: string | undefined,
 ): AckRefreshSummary {
   const command = argValue("--refresh-ack-command");
   const commandArgs = [
@@ -427,12 +434,12 @@ function runAckRefresh(
     planPath,
     "--out",
     manifestPath,
-    ...(cfctl ? ["--cfctl", cfctl] : []),
+    ...(cf ? ["--cf", cf] : []),
     "--json",
   ];
   const result = command
     ? spawnSync(command, commandArgs, {
-        cwd: root,
+        cwd: root, stdio: inheritedBuildStdio(),
         encoding: "utf8",
         env: process.env,
       })
@@ -443,7 +450,7 @@ function runAckRefresh(
           "scripts/refresh-sender-domain-ack-manifest.ts",
           ...commandArgs,
         ],
-        { cwd: root, encoding: "utf8", env: process.env },
+        { cwd: root, stdio: inheritedBuildStdio(), encoding: "utf8", env: process.env },
       );
   const status = result.status ?? 1;
   if (status !== 0) {
@@ -469,11 +476,11 @@ function runAckRefresh(
 function runProductionPreflight(): { ok: boolean; failures: string[]; status: number } {
   const command = argValue("--preflight-command");
   const result = command
-    ? spawnSync(command, { cwd: root, encoding: "utf8", env: { ...process.env, CFCTL_BIN: cfctlBin } })
+    ? spawnSync(command, { cwd: root, stdio: inheritedBuildStdio(), encoding: "utf8", env: { ...process.env, CF_BIN: cfBin } })
     : spawnSync("bun", ["run", "scripts/preflight.ts", "--mode", "production"], {
-        cwd: root,
+        cwd: root, stdio: inheritedBuildStdio(),
         encoding: "utf8",
-        env: { ...process.env, CFCTL_BIN: cfctlBin },
+        env: { ...process.env, CF_BIN: cfBin },
       });
   const status = result.status ?? 1;
   const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
@@ -490,7 +497,7 @@ function runProductionPreflight(): { ok: boolean; failures: string[]; status: nu
   };
 }
 
-function runAckDryRun(manifestPath: string, cfctl: string | undefined): AckDryRunSummary {
+function runAckDryRun(manifestPath: string, cf: string | undefined): AckDryRunSummary {
   const result = spawnSync(
     "bun",
     [
@@ -498,13 +505,14 @@ function runAckDryRun(manifestPath: string, cfctl: string | undefined): AckDryRu
       "scripts/apply-sender-domain-ack-manifest.ts",
       "--manifest",
       manifestPath,
-      ...(cfctl ? ["--cfctl", cfctl] : []),
+      ...(cf ? ["--cf", cf] : []),
       "--json",
     ],
-    { cwd: root, encoding: "utf8", env: process.env },
+    { cwd: root, stdio: inheritedBuildStdio(), encoding: "utf8", env: process.env },
   );
   if (result.status !== 0) {
     return {
+      failed: true,
       mode: "dry_run",
       ready_count: 0,
       dry_run_count: 0,

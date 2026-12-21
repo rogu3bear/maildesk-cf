@@ -66,9 +66,13 @@ describe("prospective source consumers", () => {
     expect(sourceFiles(root, ["scripts"])).toEqual(["scripts/prospective_source.py"]);
     expect(sourceFiles(root, ["docs"])).toEqual([]);
     const observation = exportObservation(root)!;
-    expect(canonicalCargoEnvironment(root, { ...process.env, CARGO_TARGET_DIR: join(root, "target") }).CARGO_TARGET_DIR)
-      .toBe(observation.relative_outputs.target);
-    expect(() => canonicalCargoEnvironment(root, { ...process.env, CARGO_BUILD_TARGET_DIR: "/example/foreign" })).toThrow("different compiler root");
+    // The temporary export owns its target, independently of the outer CI build.
+    const target = join(root, "target");
+    const env = { ...process.env, CARGO_TARGET_DIR: target, CARGO_BUILD_TARGET_DIR: target, CARGO_BUILD_BUILD_DIR: target };
+    expect(canonicalCargoEnvironment(root, env).CARGO_TARGET_DIR).toBe(observation.relative_outputs.target);
+    for (const key of ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"]) {
+      expect(() => canonicalCargoEnvironment(root, { ...env, [key]: "/example/foreign" })).toThrow("different compiler root");
+    }
   }));
   test("missing/mismatched manifest, changed source, or foreign root never falls back", () => withExport((root, manifest, digest) => {
     process.env.MAILDESK_SOURCE_EXPORT_SHA256 = "0".repeat(64);

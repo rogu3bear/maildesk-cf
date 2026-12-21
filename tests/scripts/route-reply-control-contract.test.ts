@@ -15,7 +15,7 @@ async function fixture() {
   const candidate = { head: "a".repeat(40), tree: "b".repeat(40), dirty: false };
   const context = { schema_version: 1, candidate, candidate_sha256: candidateSha256(candidate), policy_sha256: digest(JSON.stringify(policy)),
     desired_state_sha256: digest("desired"), scope_manifest_sha256: digest("scope"), runtime_artifacts_sha256: digest("runtime"), topology_sha256: digest("topology"),
-    control_plane: { profile_id: "fixture", account_id: "fixture-account", database_id: "fixture-database", cfctl_build_sha256: digest("fixture-build"), capability_contract_sha256: digest("proposed-contract") } };
+    control_plane: { profile_id: "fixture", account_id: "fixture-account", database_id: "fixture-database", cf_build_sha256: digest("fixture-build"), capability_contract_sha256: digest("proposed-contract") } };
   const projected = projectPolicy(policy);
   if (!projected.ok) throw new Error("invalid fixture");
   return { schema_version: 1, context, policy_source_json: JSON.stringify(policy), route_id: "route:example.com:support",
@@ -31,7 +31,7 @@ async function fixture() {
 
 test("offline activation compilation binds Rust policy and qualified evidence but cannot activate or be inserted", async () => {
   const input = await fixture(); const proposal = compileRouteActivation(input, now);
-  expect(proposal).toMatchObject({ performed: false, activation_allowed: false, execution_supported: false, integration_status: "cfctl_contract_unqualified", record_insertable: false });
+  expect(proposal).toMatchObject({ performed: false, activation_allowed: false, execution_supported: false, integration_status: "cf_contract_unqualified", record_insertable: false });
   expect(proposal.record.operator_set_json).toBe('["operator@example.com"]');
   expect(proposal.record).not.toHaveProperty("status"); expect(proposal.record).not.toHaveProperty("activation_receipt_sha256");
   expect(proposal.record.qualification_valid_until).toBe("2026-10-15T12:05:00.000Z");

@@ -13,7 +13,7 @@ and runs local CI against the exact candidate. An independent reviewer checks
 that candidate before publication. These objectives reinforce each other:
 
 1. Clean-copy setup: initialize real template contents without breaking stable
-   schema/operation references; document required tools and one cfctl credential
+   schema/operation references; document required tools and one cf credential
    lane without workstation-local dependencies.
 2. Predictable operation: check the exact installed read contracts before
    production preparation; retain per-capability mutation planning and owned
@@ -29,12 +29,12 @@ The release work order owns staffing, dates and target-account authorization.
 ## Subsequent qualification
 
 - Run a clean-operator walkthrough using only public instructions and a
-  supported cfctl installation.
+  supported cf installation.
 - For an explicitly selected instance, prove dark deployment before enabling
   inbound processing; prove inbox receipt before enabling reply processing.
 - Record provider acceptance, inbox receipt and external reply receipt
   separately. No fixed SLO or customer outcome is claimed by this template.
-- Resolve any capability blocker through cfctl; do not route around it.
+- Resolve any capability blocker through cf; do not route around it.
 
 ## Deliberately outside this slice
 
@@ -45,10 +45,9 @@ require measured traffic and an operator-owned response policy.
 
 ## Provider and consumer boundaries
 
-cfctl owns credential custody, account discovery, pinned plan execution and
-post-change readback. Maildesk owns routing/reply semantics, local declarations,
-read-consumer contracts and mail evidence interpretation. Registered workspace
-operations remain application-owned declarations even when cfctl executes them.
+The official `cf` CLI provides profile authentication, account discovery,
+request previews and readback. Maildesk owns routing, local declarations,
+the fixed D1 query, verification and the interpretation of mail evidence.
 
 leptos-cf supplies optional Rust/Leptos/Worker conventions. Its repository is
 not required to compile or run this one. Changes to shared conventions need

@@ -1,7 +1,7 @@
 import { routeInbound, projectPolicy, type RouterPolicy, type DomainPolicy, type RouteDecision } from "../workers/shared/router";
 import { readRouteStatusProjection, operationalReadinessBlocker, type RouteStatusRead } from "../workers/shared/route-status-reader";
 import { policyStorageId } from "../workers/shared/policy-inventory";
-import { APPROVED_RELAY_TABLES } from "./cfctl-d1-evidence";
+import { APPROVED_RELAY_TABLES } from "./cf-d1-evidence";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -9,7 +9,7 @@ import { resolve } from "node:path";
 import { isSenderMode, senderModeOrDefault, type SenderMode } from "./sender-mode";
 import { CanonicalDesiredTopology, requireCanonicalDesiredTopology } from "./desired-topology";
 import {
-  type CfctlReadbackCoverage,
+  type CfReadbackCoverage,
   coverageDomainSha256,
   domainSelectedByCoverage,
   readbackAuthorizesReadiness,
@@ -52,13 +52,13 @@ interface LiveEvidence {
   sender_domains?: Record<string, string> | string[];
   inbound_proofs?: Record<string, ProofEvidence>;
   outbound_proofs?: Record<string, ProofEvidence>;
-  cfctl_maildesk?: CfctlMaildeskEvidence;
-  cfctl_readback?: {
+  cf_maildesk?: CfMaildeskEvidence;
+  cf_readback?: {
     required?: boolean;
     attempted?: boolean;
     transaction_complete?: boolean;
     complete?: boolean;
-    coverage?: CfctlReadbackCoverage;
+    coverage?: CfReadbackCoverage;
   };
 }
 
@@ -130,16 +130,16 @@ interface ProofEvidence {
   inbox_verified_at?: string;
 }
 
-interface CfctlMaildeskEvidence {
+interface CfMaildeskEvidence {
   edge_ready?: boolean;
   mail_ready?: boolean;
-  domains?: Record<string, CfctlMaildeskDomainEvidence>;
+  domains?: Record<string, CfMaildeskDomainEvidence>;
   workers?: Record<string, Status>;
   storage?: Record<string, Status>;
   sender_domains?: Record<string, Status>;
 }
 
-interface CfctlMaildeskDomainEvidence {
+interface CfMaildeskDomainEvidence {
   email_routing?: Status;
   catch_all?: Status;
   aliases?: Record<string, Status>;
@@ -299,7 +299,7 @@ const mailFailures = rows.filter((row) =>
 );
 const liveEvidencePresent = hasLiveEvidence(evidence, localProjection);
 const readinessAuthorized = readbackAuthorizesReadiness(
-  evidence.cfctl_readback,
+  evidence.cf_readback,
   localProjection.desired_state_sha256,
   desiredState.domains.map((domain) => domain.name),
 );
@@ -401,7 +401,7 @@ function buildRows(
     );
     const routingEvidence =
       domainLive.email_routing?.[domainName] ??
-      routingEvidenceFromCfctl(domainName, desiredDomain, domainLive.cfctl_maildesk?.domains?.[domainName]);
+      routingEvidenceFromCf(domainName, desiredDomain, domainLive.cf_maildesk?.domains?.[domainName]);
 
     return {
       domain: domainName,
@@ -423,11 +423,11 @@ function buildRows(
       ),
       role_aliases_wired: checkRouting(routingEvidence?.role_aliases, desiredDomain?.role_aliases),
       personal_aliases_wired: checkRouting(routingEvidence?.personal_aliases, desiredDomain?.personal_aliases),
-      catch_all_wired: checkCatchAll(desiredDomain, domainLive.cfctl_maildesk?.domains?.[domainName]),
+      catch_all_wired: checkCatchAll(desiredDomain, domainLive.cf_maildesk?.domains?.[domainName]),
       inbound_mx: checkInboundMx(
         domainLive.dns_mx?.[domainName],
         desiredDomain,
-        domainLive.cfctl_maildesk?.domains?.[domainName],
+        domainLive.cf_maildesk?.domains?.[domainName],
       ),
       r2_policy: checkR2Policy(domainLive, localPolicySha256, localProjection),
       worker_bindings: checkWorkerBindings(domainLive),
@@ -451,7 +451,7 @@ function liveEvidenceForCoverage(
   expectedDesiredStateSha256: string,
   expectedDomains: string[],
 ): LiveEvidence {
-  const coverage = live.cfctl_readback?.coverage;
+  const coverage = live.cf_readback?.coverage;
   if (
     coverage?.mode !== "canary" ||
     !validReadbackCoverage(coverage, expectedDesiredStateSha256, expectedDomains)
@@ -469,11 +469,11 @@ function liveEvidenceForCoverage(
     sender_domains: Array.isArray(senderDomains) && senderDomains.length === 0 ? undefined : senderDomains,
     inbound_proofs: selectDomainEvidence(live.inbound_proofs, selected),
     outbound_proofs: selectDomainEvidence(live.outbound_proofs, selected),
-    cfctl_maildesk: live.cfctl_maildesk
+    cf_maildesk: live.cf_maildesk
       ? {
-        ...live.cfctl_maildesk,
-        domains: selectDomainEvidence(live.cfctl_maildesk.domains, selected),
-        sender_domains: selectDomainEvidence(live.cfctl_maildesk.sender_domains, selected),
+        ...live.cf_maildesk,
+        domains: selectDomainEvidence(live.cf_maildesk.domains, selected),
+        sender_domains: selectDomainEvidence(live.cf_maildesk.sender_domains, selected),
       }
       : undefined,
   };
@@ -486,7 +486,7 @@ function liveEvidenceForDomain(
   expectedDomains: string[],
 ): LiveEvidence {
   if (domainSelectedByCoverage(
-    live.cfctl_readback?.coverage,
+    live.cf_readback?.coverage,
     domain,
     expectedDesiredStateSha256,
     expectedDomains,
@@ -499,9 +499,9 @@ function liveEvidenceForDomain(
     sender_domains: undefined,
     inbound_proofs: undefined,
     outbound_proofs: undefined,
-    cfctl_maildesk: live.cfctl_maildesk
+    cf_maildesk: live.cf_maildesk
       ? {
-        ...live.cfctl_maildesk,
+        ...live.cf_maildesk,
         domains: undefined,
         sender_domains: undefined,
       }
@@ -535,7 +535,7 @@ function buildGaps(
     fields
       .filter((field) =>
         field === "policy_desired" || domainSelectedByCoverage(
-          live.cfctl_readback?.coverage,
+          live.cf_readback?.coverage,
           row.domain,
           expectedDesiredStateSha256,
           expectedDomains,
@@ -609,15 +609,15 @@ function checkZone(
   expectedDomains: string[],
 ): Status {
   if (!domainSelectedByCoverage(
-    live.cfctl_readback?.coverage,
+    live.cf_readback?.coverage,
     domainName,
     expectedDesiredStateSha256,
     expectedDomains,
   )) return "not_checked";
   const zone = checkIncludes(live.zones, domainName);
   if (zone === "ok") return "ok";
-  const cfctlDomain = live.cfctl_maildesk?.domains?.[domainName];
-  if (cfctlDomain?.email_routing === "ok") return "ok";
+  const cfDomain = live.cf_maildesk?.domains?.[domainName];
+  if (cfDomain?.email_routing === "ok") return "ok";
   return zone;
 }
 
@@ -629,21 +629,21 @@ function checkRouting(actual: string[] | undefined, expected: string[] | undefin
 
 function checkCatchAll(
   desiredDomain: DesiredDomain | undefined,
-  cfctlDomain: CfctlMaildeskDomainEvidence | undefined,
+  cfDomain: CfMaildeskDomainEvidence | undefined,
 ): Status {
   if (!desiredDomain) return "missing";
-  return cfctlDomain?.catch_all ?? "not_checked";
+  return cfDomain?.catch_all ?? "not_checked";
 }
 
-function routingEvidenceFromCfctl(
+function routingEvidenceFromCf(
   domainName: string,
   desiredDomain: DesiredDomain | undefined,
-  cfctlDomain: CfctlMaildeskDomainEvidence | undefined,
+  cfDomain: CfMaildeskDomainEvidence | undefined,
 ): RoutingEvidence | undefined {
-  if (!desiredDomain || !cfctlDomain?.aliases) return undefined;
-  const statuses = Object.values(cfctlDomain.aliases);
+  if (!desiredDomain || !cfDomain?.aliases) return undefined;
+  const statuses = Object.values(cfDomain.aliases);
   if (statuses.length > 0 && statuses.every((status) => status === "not_checked")) return undefined;
-  const okAlias = (alias: string) => cfctlDomain.aliases?.[`${alias}@${domainName}`] === "ok";
+  const okAlias = (alias: string) => cfDomain.aliases?.[`${alias}@${domainName}`] === "ok";
   return {
     role_aliases: desiredDomain.role_aliases.filter(okAlias),
     personal_aliases: desiredDomain.personal_aliases.filter(okAlias),
@@ -653,10 +653,10 @@ function routingEvidenceFromCfctl(
 function checkInboundMx(
   actual: string[] | undefined,
   desiredDomain: DesiredDomain | undefined,
-  cfctlDomain: CfctlMaildeskDomainEvidence | undefined,
+  cfDomain: CfMaildeskDomainEvidence | undefined,
 ): Status {
   const expectedProvider = desiredDomain?.inbound_mx_provider ?? "cloudflare_email_routing";
-  if (!actual && expectedProvider === "cloudflare_email_routing" && cfctlDomain?.email_routing === "ok") return "ok";
+  if (!actual && expectedProvider === "cloudflare_email_routing" && cfDomain?.email_routing === "ok") return "ok";
   if (!actual) return "not_checked";
   const actualProvider = inboundMxProvider(actual);
   if (expectedProvider === "external") return actualProvider === "mixed_or_external" ? "ok" : "drift";
@@ -731,7 +731,7 @@ function inboundMxProvider(actual: string[] | undefined): string | null {
 }
 
 function checkWorkerBindings(live: LiveEvidence): Status {
-  const workers = live.cfctl_maildesk?.workers;
+  const workers = live.cf_maildesk?.workers;
   if (workers) {
     return workers.relay_router === "ok" &&
       workers.relay_outbound === "ok" &&
@@ -740,7 +740,7 @@ function checkWorkerBindings(live: LiveEvidence): Status {
       : "drift";
   }
   // A single Worker's /readyz cannot prove the required three-Worker
-  // least-privilege topology. Keep that evidence honest until cfctl readback
+  // least-privilege topology. Keep that evidence honest until cf readback
   // names every canonical role.
   return "not_checked";
 }
@@ -752,7 +752,7 @@ function checkD1Queue(live: LiveEvidence): Status {
   // The currently registered D1 evidence adapter has no 0018 ledger or DDL
   // assertions. Even a list of table names cannot prove the required triggers.
   // Keep this gate unverified until an owned, bound schema receipt exists.
-  const storage = live.cfctl_maildesk?.storage;
+  const storage = live.cf_maildesk?.storage;
   if (storage) {
     return storage.d1_database === "ok" &&
       storage.r2_spool_bucket === "ok" &&
@@ -882,9 +882,9 @@ function checkSender(domainName: string, desired: DesiredState, live: LiveEviden
   if (!desiredCandidate) return "missing";
 
   if (mode === "cloudflare_email_service") {
-    const cfctlStatus = live.cfctl_maildesk?.sender_domains?.[domainName];
-    if (cfctlStatus) return senderStatus(cfctlStatus);
-    if (live.cfctl_maildesk?.sender_domains) return "missing";
+    const cfStatus = live.cf_maildesk?.sender_domains?.[domainName];
+    if (cfStatus) return senderStatus(cfStatus);
+    if (live.cf_maildesk?.sender_domains) return "missing";
     return "not_checked";
   }
 
@@ -952,7 +952,7 @@ function senderProviderStatus(domainName: string, desired: DesiredState, live: L
   if (mode === "disabled") return "disabled";
   if (mode === "invalid") return "invalid";
   if (mode === "cloudflare_email_service") {
-    return live.cfctl_maildesk?.sender_domains?.[domainName] ?? null;
+    return live.cf_maildesk?.sender_domains?.[domainName] ?? null;
   }
   if (!live.sender_domains) return null;
   if (Array.isArray(live.sender_domains)) {
@@ -1099,7 +1099,7 @@ function normalizeMailbox(address: string): string {
 }
 
 function hasLiveEvidence(live: LiveEvidence, localProjection: LocalProjectionEvidence): boolean {
-  const readback = live.cfctl_readback;
+  const readback = live.cf_readback;
   if (readback?.required === true) {
     if (readback.coverage) {
       if (

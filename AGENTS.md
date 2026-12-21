@@ -24,14 +24,14 @@ work.
 
 ## Purpose
 
-`maildesk-cf` is an independent Cloudflare-edge mail desk that requires `cfctl`
+`maildesk-cf` is an independent Cloudflare-edge mail desk that requires `cf`
 for provisioning and verification. It is compatible with `leptos-cf` app
 patterns, but it must work as a standalone app.
 
 Build a reusable Cloudflare-native extension template, not a private mailbox.
 The stack is:
 
-- `cfctl` for account state;
+- `cf` for account state;
 - Rust for the mail router and policy core;
 - Cloudflare Workers, D1, R2, Queues, and Email Service for runtime;
 - Leptos-compatible UI structure for operators.
@@ -86,28 +86,22 @@ Stop condition: <done/blocker>
 
 ## Cloudflare Control Plane
 
-Governance status: `cfctl-native`.
+Use the official Cloudflare CLI (`cf`) for account setup and verification.
+Use Wrangler configuration for the existing build and binding contracts.
+Never bypass an unavailable operation with an ad hoc API call, dashboard
+change or unreviewed deployment.
 
-`cfctl` is required. Account-level Cloudflare mutation must go through the
-operator's configured `cfctl` installation, not through raw dashboard steps,
-ad hoc API scripts, or unreviewed `wrangler` commands.
-
-Required mutation flow:
-
-1. `cfctl version --json`
-2. `cfctl doctor --json` and `cfctl agents doctor --json`
-3. `cfctl resolve "<bounded intent>" --json`
-4. inspect the selected contract with `cfctl catalog show <capability-id> --json`
-5. load `cfctl guide <capability-id> --json`
-6. run read calls with the exact capability, profile, account, selectors, and `--json`
-7. for a write, create one hash-bound plan with `cfctl call <capability-id> ... --json`
-8. inspect `cfctl plans show <operation-id> --json`
-9. after separate approval, use `cfctl plans approve`, `cfctl plans run`, and `cfctl plans status`
-10. perform the capability-specific targeted readback
-
-If a needed `cfctl` surface does not exist yet, add an `ops/cfctl/` desired
-state or design note that explains the intended surface. Do not bypass the
-control-plane model silently.
+1. Inspect `cf --version`, identify resource commands with `cf cli search`
+   using generic terms, then inspect `cf schema <resource> <action>`.
+2. Run the installed schema check and production preflight in
+   [the operator guide](docs/operations/cf-contract.md). Bind the intended
+   account, profile, zone and exact resource IDs. Preserve prior state.
+3. Review the exact request with `--dry-run` where supported. Keep private
+   arguments and output protected. A preview grants no authority to write.
+4. Apply only an authorized, bounded change after preflight. Read back
+   the exact affected resource. Reconcile an ambiguous result before retrying.
+5. If a required operation or proof is unavailable, document the missing
+   behavior under `ops/cloudflare/` and leave that gate closed.
 
 ## Rust Router Standard
 
@@ -211,31 +205,18 @@ Production checks before Cloudflare mutation:
 bun run preflight:production
 ```
 
-Production preflight must reject missing Cloudflare/cfctl inputs, placeholder
+Production preflight must reject missing Cloudflare account or CLI inputs, placeholder
 IDs in `wrangler.toml`, and invalid policy. Do not skip the gate.
 
 ## Cloudflare Credentials
 
-Use the configured `cfctl` installation for account-pinned authentication and
-credential lifecycle. This public template has no workstation-specific token
-minter, external rotation script, or credential-directory dependency.
-
-- Discover protected import with `cfctl auth import-api-token --help`.
-  Import through stdin or a mode-0600 `--value-in` file, with an explicit account
-  and profile. Never place secret values in arguments, output or tracked files.
-- Check `cfctl version --json`, `cfctl doctor --json`, and
-  `cfctl agents doctor --json`; use actual health output, not historical
-  workstation failures, to select the documented recovery path.
-- Load `cfctl guide --topic standing-authority --json` for recurring token
-  lifecycle work. Follow its exact permission inventory and policy lifecycle;
-  a standing policy requires explicit approval and grants only its recorded
-  bounds. This template neither creates nor activates that policy.
-- Ordinary mutations retain the capability-specific call/plan/approve/run/status
-  lifecycle above. A missing capability or unhealthy secret store is a blocker
-  with a governed next action, never permission to call Cloudflare directly.
-- Production adapters use the explicit account-pinned cfctl profile checked by
-  preflight. Runtime bindings do not require copying an account credential into
-  application code.
+Set `CLOUDFLARE_ACCOUNT_ID` and select a named `cf` profile with
+`MAILDESK_CF_PROFILE`. Use `cf auth create <name>` for interactive enrollment.
+Alternatively, select `MAILDESK_CF_AUTH=token` with a scoped
+`CLOUDFLARE_API_TOKEN` supplied by a protected environment and no profile.
+Never mix these modes. Production preflight checks `cf accounts get` against
+the selected account. Do not embed credentials in arguments, receipts,
+runtime bindings or tracked files.
 
 ## Authorization and recovery ownership
 

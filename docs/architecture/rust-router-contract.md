@@ -2,7 +2,7 @@
 
 The Rust router is the stable product boundary for `maildesk-cf`.
 
-Cloudflare Workers, API handlers, UI actions, and `cfctl` provisioning should
+Cloudflare Workers, API handlers, UI actions, and `cf` provisioning should
 all treat the router as the authority for mail policy. Edge code may translate
 events and persist results, but it should not invent routing behavior.
 
@@ -47,7 +47,7 @@ lockfiles, generated WASM bytes, and the exact builder versions in each
 role-specific artifact manifest. Wrangler runs
 `bun run check:mail-worker-bundles` as a verification-only build command: it
 reproduces the closure in ignored staging and fails on any byte drift without
-changing the artifact that `cfctl` already hashed. The build must run before
+changing the artifact that `cf` already hashed. The build must run before
 Worker typechecking, tests, or governed deployment planning.
 See [ADR 0001](adr/0001-rust-router-worker-authority.md) for the alternatives
 and deployment boundary.
@@ -126,7 +126,7 @@ personal aliases behave like shared inboxes.
 ## Agent Rule
 
 When adding features, update the router contract first if behavior changes.
-Then adapt Workers, UI, storage, and `cfctl` surfaces around the new typed
+Then adapt Workers, UI, storage, and `cf` surfaces around the new typed
 decision shape. Do not bury policy in TypeScript glue because it is faster in
 the moment.
 

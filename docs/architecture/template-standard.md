@@ -10,7 +10,7 @@ Every feature should answer two questions:
 
 The long-term strategy is a three-part Cloudflare-native ecosystem:
 
-- `cfctl`: account control plane and proof system;
+- `cf`: official Cloudflare CLI for setup and verification;
 - `leptos-cf`: compatible app/runtime pattern;
 - `maildesk-cf`: optional mail desk extension.
 
@@ -30,7 +30,7 @@ dashboard state.
 The router contract is documented in
 [rust-router-contract.md](rust-router-contract.md). Behavior changes should
 start there, then flow outward to Workers, API handlers, UI actions, and
-`cfctl` surfaces.
+`cf` surfaces.
 
 ### Edge Adapters
 
@@ -49,9 +49,9 @@ Queues perform asynchronous work and retries.
 
 ### Control Plane
 
-`cfctl` provisions and verifies account resources. If `cfctl` lacks a needed
-surface, document the desired surface in `ops/cfctl/` before adding ad hoc
-automation.
+`cf` provisions and verifies account resources. If `cf` lacks a needed
+operation, document the gap in `ops/cloudflare/` and leave the affected
+step blocked.
 
 ## Identity Policy
 
@@ -70,7 +70,7 @@ Use separate lanes so the template can grow without hiding risk:
 - router lane: Rust policy, validation, and reply authorization;
 - adapter lane: Cloudflare Email Worker and API Worker translation code;
 - storage lane: D1 schema, R2 object contract, Queue jobs, and migrations;
-- control-plane lane: `cfctl` desired state, plans, and verification receipts;
+- control-plane lane: `cf` desired state, plans, and verification receipts;
 - UI lane: Leptos-compatible operator workflow and access control.
 
 The router lane should remain independently buildable. If it cannot be tested
@@ -84,8 +84,8 @@ Use precise status words:
   preflight;
 - `instance-ready`: private checkout passes production preflight against real
   account inputs;
-- `edge-ready`: Workers are deployed, bindings exist, and capability-specific
-  `cfctl call` readback plus `cfctl plans status` prove the intended state;
+- `edge-ready`: Workers are deployed, bindings exist, and targeted
+  `cf` readback and artifact checks prove the intended state;
 - `mail-ready`: inbound route, persistence, notification, reply authorization,
   outbound send, and audit trail are proven by targeted checks.
 
@@ -122,11 +122,11 @@ explicit control-plane compatibility and safe recovery from uncertain sends;
 additional desk features do not close those gaps.
 
 **Policy:** concentrate on identity-preserving inbox relay, using the operator's
-existing inbox. Keep mail semantics here and account execution in cfctl. Use
+existing inbox. Keep mail semantics here and account execution in cf. Use
 leptos-cf conventions without a hard dependency on that repository.
 
 **Actions:** maintain actual-content initialization tests, check the installed
-catalog at production preflight, and exercise the failure/recovery matrix in
+command schemas at production preflight, and exercise the failure/recovery matrix in
 `../acceptance-criteria.md`. Each release owner runs local CI; an independent
 reviewer checks the exact candidate before publication. Live acceptance is an
 operator-owned, target-bound stage after local acceptance, never inferred from

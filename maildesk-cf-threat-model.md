@@ -31,7 +31,7 @@ Conclusions that depend on the open questions remain conditional and do not auth
 - **API/Queue Worker:** exposes health/readiness, conditionally exposes legacy `/api/replies`, consumes jobs, selects the sender adapter, and records redacted audits (`workers/mail-api/src/index.ts`).
 - **Leptos UI Worker:** serves public routes and `/desk*`; a TypeScript shim validates Access JWTs before Rust server functions trust the identity (`workers/ui/access.ts`, `scripts/write-ui-worker-shim.mjs`, `src/lib.rs`).
 - **D1, R2, and Queue:** store metadata/audits, raw MIME/blobs, and asynchronous work respectively (`migrations/0001_maildesk_core.sql`, `wrangler*.toml`).
-- **cfctl control plane:** plans, acknowledges, applies, and verifies Cloudflare resource changes (`docs/operations/cfctl-contract.md`, `scripts/preflight.ts`).
+- **cf control plane:** plans, acknowledges, applies, and verifies Cloudflare resource changes (`docs/operations/cf-contract.md`, `scripts/preflight.ts`).
 
 ### Data flows and trust boundaries
 
@@ -41,7 +41,7 @@ Conclusions that depend on the open questions remain conditional and do not auth
 - Browser → Cloudflare Access → UI shim → Leptos server: Access assertion crosses HTTPS. The shim validates RS256 signature, issuer, audience, expiry, and email against Cloudflare JWKS; the Rust server additionally requires the shim-only validation marker, route membership, and same-origin browser metadata.
 - API client → `/api/replies`: this boundary is absent by default. In explicit `token` mode, a static bearer/header token crosses HTTPS; the request supplies operator, recipients, subject, body, BCC, and requested identity, while router authorization binds operator to identity but not the token to a principal.
 - UI/API → Queue → sender provider: an authorized reply job crosses an at-least-once asynchronous boundary. The provider adapter checks configured sender mode and verified sender domain; audits record request/result state.
-- Operator workstation → cfctl → Cloudflare API: account mutations require plan, explicit operation-ID acknowledgement, and targeted readback. Local scripts and credentials remain a privileged operator boundary.
+- Operator workstation → cf → Cloudflare API: account mutations require plan, explicit operation-ID acknowledgement, and targeted readback. Local scripts and credentials remain a privileged operator boundary.
 
 #### Diagram
 
@@ -63,7 +63,7 @@ flowchart LR
   ApiWorker --> Queue
   Queue --> Provider["Outbound provider"]
   Queue --> D1
-  Control["cfctl operator"] --> Cloudflare["Cloudflare control plane"]
+  Control["cf operator"] --> Cloudflare["Cloudflare control plane"]
 ```
 
 ## Assets and security objectives
@@ -92,7 +92,7 @@ flowchart LR
 
 ### Non-capabilities
 
-- Attackers are not assumed to modify trusted Rust policy, Wrangler configuration, cfctl plans, Worker secrets, or Cloudflare account state without first compromising a privileged boundary.
+- Attackers are not assumed to modify trusted Rust policy, Wrangler configuration, reviewed Cloudflare change requests, Worker secrets, or Cloudflare account state without first compromising a privileged boundary.
 - Attackers are not assumed to forge a valid Cloudflare Access JWT for the configured issuer and audience.
 - Cloudflare platform isolation, TLS, Email Routing invocation authenticity, and provider internals are treated as external platform controls.
 
@@ -107,7 +107,7 @@ flowchart LR
 | `/desk/api` server functions | Authenticated browser POST | Browser → Rust server functions | Same-origin metadata and size caps; D1/Queue access | `src/api.rs`; `src/server/desk.rs` |
 | Queue consumer | Cloudflare Queue | Producers → consumer → provider/D1 | At-least-once delivery and external send side effects | `workers/mail-api/src/index.ts` / `queue` |
 | Policy JSON | Worker text/R2/local file | Operator config → router | Integrity-critical, schema-validated policy | `workers/shared/router.ts`; `crates/maildesk-router/src/lib.rs` |
-| cfctl plan/apply scripts | Local privileged CLI | Operator workstation → Cloudflare API | Explicit plan/ack model; credentials are high value | `scripts/preflight.ts`; `docs/operations/production-rollout.md` |
+| Cloudflare CLI adapters | Local privileged CLI | Operator workstation → Cloudflare API | Explicit review and authenticated readback required | `scripts/preflight.ts`; `docs/operations/production-rollout.md` |
 
 ## Top abuse paths
 
@@ -126,7 +126,7 @@ flowchart LR
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | TM-001 | Stolen token or authorized automation | Legacy `token` mode is explicitly enabled; attacker obtains a token and knows a valid policy operator/identity | Supply an arbitrary policy-listed operator, recipients, BCC, and content to `/api/replies` | Domain impersonation, unintended recipients, phishing, disclosure | API tokens, sender identity, reply jobs, audit | Route defaults to disabled; router and sender-domain controls still apply (`workers/mail-api/src/index.ts`, `wrangler.toml`) | In token mode, token is not bound to the operator and destinations are not loaded from the thread | Keep disabled, or require Access/service identity and bind recipients/thread server-side; use scoped, rotated credentials | Alert on mode drift, token use, novel recipient domains, BCC use, and volume anomalies | Low while disabled; high if public | High | High conditional |
 | TM-002 | D1 reader or future code regression | Audit redaction is removed or bypassed | Query audit rows after full outbound jobs/provider responses are reintroduced | Full content or private delivery metadata disclosed | Mail content, correspondents, audit | Audit projections omit body, HTML, BCC, headers, raw provider response, and provider exception text; contract tests bound persisted failure metadata (`workers/mail-api/src/index.ts`, `tests/workers/mail-api.test.ts`) | No schema-level audit payload allowlist | Add a versioned audit-detail schema; keep message body in the designated content store | Scan audit payload keys; alert on bulk reads and oversized details | Low | High | Medium |
-| TM-003 | Remote client exploiting deployment drift | A Worker origin or route bypasses Access, or shim/config is removed | Forge identity-looking headers and reach `/desk*` | Cross-route data access and unauthorized replies | Access identity, D1 metadata, sender identity | RS256/JWKS issuer/audience validation (`workers/ui/access.ts`); shim-only marker (`src/lib.rs`); `workers_dev=false` (`deploy/ui/wrangler.toml`) | Live Access application, hostname coverage, audience, and alternate origins are unverified | Verify every production hostname/route with cfctl; fail preflight on missing Access app/audience; keep public and desk routes explicitly partitioned | Log JWT validation failures, direct-origin attempts, and unexpected hostnames | Low with correct routing; high if drift exists | High | High conditional |
+| TM-003 | Remote client exploiting deployment drift | A Worker origin or route bypasses Access, or shim/config is removed | Forge identity-looking headers and reach `/desk*` | Cross-route data access and unauthorized replies | Access identity, D1 metadata, sender identity | RS256/JWKS issuer/audience validation (`workers/ui/access.ts`); shim-only marker (`src/lib.rs`); `workers_dev=false` (`deploy/ui/wrangler.toml`) | Live Access application, hostname coverage, audience, and alternate origins are unverified | Verify every production hostname/route with cf; fail preflight on missing Access app/audience; keep public and desk routes explicitly partitioned | Log JWT validation failures, direct-origin attempts, and unexpected hostnames | Low with correct routing; high if drift exists | High | High conditional |
 | TM-004 | External sender or later storage reader | Valid public alias and absent/overbroad lifecycle/access policy | Cause confidential MIME/attachments to remain in R2 and later exploit a read boundary | Historical sensitive-content exposure | Raw MIME, attachments | R2 keys are separated from D1 metadata; no first-release UI read path (`workers/mail-router/src/index.ts`, `migrations/0001_maildesk_core.sql`) | Retention, deletion, encryption/access review, and lifecycle readback are unconfirmed | Apply explicit R2 lifecycle; add audited deletion; prohibit public buckets; document legal holds and restore behavior | Lifecycle drift check, object-age distribution, access audit | Medium | High | High conditional |
 | TM-005 | Internet email sender | Knowledge of a valid alias | Send high-volume or maximum-size MIME to trigger forwarding, R2, D1, and Queue work | Cost growth, delayed processing, operator overload | Worker/Queue availability, R2/D1 cost | Unknown aliases rejected; policy-selected forwarding only; Queue retries bounded (`workers/mail-router/src/index.ts`, `wrangler.toml`) | No source-visible per-sender/alias quota, body cap, or abuse circuit breaker | Enforce platform limits and route-specific quotas; cap stored/parsed size; quarantine excess; add backpressure/dead-letter policy | Rate, size, queue-lag, R2-write, and forward-failure alerts | Medium | Medium | Medium |
 | TM-006 | Internet email sender | Ability to choose `Message-ID` and unusual reply chains | Attempt identifier collision or thread-context confusion | Cross-message/thread confusion or integrity loss | Thread state, audit | Thread IDs use SHA-256 of route plus case-preserving Message-ID; regression tests cover former punctuation/case collisions; delivery IDs separate raw objects (`workers/mail-router/src/index.ts`) | Full reply-chain grouping remains intentionally narrow | Add conversation-key rules and parent tests before richer threading | Multiple roots/in-reply-to anomalies per route | Low | Medium | Low |
@@ -169,11 +169,8 @@ flowchart LR
 
 ## Control-plane compatibility review
 
-Production preflight invokes `cfctl doctor --json` and recognizes the current
-v2 health contract only when the running build identity, PATH build,
-instruction state, and selected profile are all healthy. Cloudflare account
-targeting and purpose-scoped deploy-token checks remain independent mandatory
-gates; doctor health does not grant deployment authority. Verify this living
-contract with `bun test ./tests/scripts/preflight.test.ts` and the complete
-local CI gate rather than embedding source hashes that become stale on every
-reviewed change.
+Production preflight checks the selected official `cf` command schemas and
+the authenticated account ID. Named profiles and protected environment
+tokens are mutually exclusive. Neither installation nor a successful account
+read grants deployment authority. Verify the contract with
+`bun test ./tests/scripts/preflight.test.ts` and the full local CI gate.

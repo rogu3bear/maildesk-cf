@@ -5,15 +5,16 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { sourceTestFixture } from "./source-test-fixture";
 
+import { inheritedBuildStdio } from "../../scripts/inherited-build-stdio";
 const { root, spawnSync } = sourceTestFixture(resolve(import.meta.dir, "../.."), "compile-dark-plan");
 
 describe("dark deployment blueprint", () => {
   test("enumerates isolated resources and never creates operation authority", () => {
     const result = spawnSync("bun", ["run", "scripts/compile-dark-plan.ts"], {
-      cwd: root,
+      cwd: root, stdio: inheritedBuildStdio(),
       encoding: "utf8",
     });
-    expect(result.status).toBe(0);
+    expect(result.status, result.stderr).toBe(0);
     const plan = JSON.parse(result.stdout) as Record<string, any>;
     expect(plan.performed).toBe(false);
     expect(plan.operation_ids_created).toBe(false);
@@ -25,12 +26,15 @@ describe("dark deployment blueprint", () => {
     expect(JSON.stringify(plan)).toContain("maildesk-cf-preview-db");
     expect(JSON.stringify(plan)).toContain("maildesk-cf.d1-preview-migrations-apply");
     expect(JSON.stringify(plan)).toContain("maildesk-cf-relay-dlq");
-    expect(JSON.stringify(plan)).toContain("r2-put-bucket-lifecycle-configuration");
-    expect(JSON.stringify(plan)).toContain("email-routing-settings-enable-email-routing-dns");
-    expect(JSON.stringify(plan)).toContain("email-routing-routing-rules-update-catch-all-rule");
-    expect(JSON.stringify(plan)).toContain("access-applications-get-an-access-application");
-    expect(JSON.stringify(plan)).toContain("access-policies-list-access-app-policies");
-    expect(JSON.stringify(plan)).toContain("workers.domains.update");
+    expect(JSON.stringify(plan)).toContain("r2 buckets lifecycle replace");
+    expect(JSON.stringify(plan)).toContain("email-routing enable");
+    expect(JSON.stringify(plan)).toContain("email-routing rules catch-all update");
+    expect(JSON.stringify(plan)).toContain("zero-trust access applications get");
+    expect(JSON.stringify(plan)).toContain("zero-trust access policies list");
+    const blocked = plan.plan_sets[1].children.filter((child: any) => child.blocked_reason);
+    expect(blocked).toHaveLength(4);
+    expect(blocked.every((child: any) => child.capability === null && !child.preview_argv)).toBe(true);
+    expect(blocked.some((child: any) => child.id === "ui-custom-domain")).toBe(true);
     expect(JSON.stringify(plan)).not.toContain("email-routing-catch-all-worker-rule");
     expect(JSON.stringify(plan)).not.toContain("access-application-and-policy-readback");
     expect(JSON.stringify(plan)).not.toMatch(/[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}/);
@@ -47,26 +51,29 @@ describe("dark deployment blueprint", () => {
       runtime_jwt_validation: "required",
     });
     expect(plan.external_dependencies).toContainEqual(expect.objectContaining({
-      id: "cfctl-access-plan-v2",
+      id: "cf-access-schema",
       status: "not_checked",
       desired_state_path: "access.routing_health",
     }));
     const accessDependency = plan.external_dependencies.find((entry: Record<string, unknown>) =>
-      entry.id === "cfctl-access-plan-v2"
+      entry.id === "cf-access-schema"
     );
     expect(accessDependency.admission.application.fail_closed).toContain("duplicate_exact_matches");
     expect(accessDependency.admission.application.fail_closed).toContain("overlapping_name_or_hostname_selectors");
     expect(accessDependency.admission.managed_policy.fail_closed).toContain("multiple_policies_satisfy_managed_identity");
     expect(accessDependency.preservation.unrelated_policies).toBe("preserve_exact_bytes_semantics_and_order");
-    expect(accessDependency.required_plan_v2_operations.map((operation: Record<string, unknown>) => [
-      operation.action,
-      operation.rollback,
-    ])).toEqual([
-      ["create_owned_self_hosted_whole_host", "delete_only_returned_app_id_in_separate_reviewed_plan"],
-      ["update_owned_self_hosted_whole_host", "restore_exact_prior_owned_application_snapshot_in_separate_reviewed_plan"],
-      ["create_owned_operator_allow_policy", "delete_only_returned_policy_id_in_separate_reviewed_plan"],
-      ["update_owned_operator_allow_policy", "restore_exact_prior_owned_policy_snapshot_in_separate_reviewed_plan"],
+    expect(accessDependency.required_cf_operations.map((op: { id: string }) => op.id)).toEqual([
+      "zero-trust access applications create", "zero-trust access applications update",
+      "zero-trust access policies create", "zero-trust access policies update",
     ]);
+    expect(accessDependency.automatic_access_changes).toBe(false);
+    expect(plan.plan_sets[0].children).toHaveLength(6);
+    for (const child of plan.plan_sets[0].children) {
+      expect(child.preview_argv[0]).toBe("cf");
+      expect(child.preview_argv.at(-1)).toBe("--dry-run");
+      expect(child.preview_argv).toContain(child.target);
+      expect(child.preview_sha256).toBeUndefined();
+    }
     expect(accessDependency.mutation_proof.retain).toEqual([
       "operation_id", "content_hash", "app_id", "policy_id", "prior_state_digest",
     ]);
@@ -93,14 +100,14 @@ describe("dark deployment blueprint", () => {
     });
     const provisioning = spawnSync(
       "bun",
-      ["run", "scripts/check-cfctl-provisioning.ts", "--", "--desired-state", "config/desired-state.example.json", "--json"],
+      ["run", "scripts/check-cf-provisioning.ts", "--", "--desired-state", "config/desired-state.example.json", "--json"],
       { cwd: root, encoding: "utf8" },
     );
     expect(provisioning.status).toBe(0);
     const provisioningReceipt = JSON.parse(provisioning.stdout) as Record<string, any>;
     const { id: dependencyId, status: dependencyStatus, ...dependencyContract } = accessDependency;
-    const { status: handoffStatus, ...handoffContract } = provisioningReceipt.cfctl_handoff.access_capability_contract;
-    expect(dependencyId).toBe("cfctl-access-plan-v2");
+    const { status: handoffStatus, ...handoffContract } = provisioningReceipt.cf_handoff.access_capability_contract;
+    expect(dependencyId).toBe("cf-access-schema");
     expect(dependencyStatus).toBe("not_checked");
     expect(handoffStatus).toBe("external_dependency");
     expect(dependencyContract).toEqual(handoffContract);
@@ -142,10 +149,10 @@ describe("dark deployment blueprint", () => {
     }
   });
 
-  test("binds every D1 migration to cfctl's prefixed content digest", () => {
-    const pack = readFileSync(resolve(root, ".cfctl/operations/d1-migrations.toml"), "utf8");
+  test("binds every D1 migration to the public content digest", () => {
+    const pack = readFileSync(resolve(root, "ops/cloudflare/d1-migrations.toml"), "utf8");
     const migrations = [...pack.matchAll(/path = "([^"]+)"\nsha256 = "([^"]+)"/g)];
-    expect(migrations).toHaveLength(16);
+    expect(migrations).toHaveLength(36);
     for (const [, path, declared] of migrations) {
       const observed = `sha256:${createHash("sha256").update(readFileSync(resolve(root, path))).digest("hex")}`;
       expect(declared).toBe(observed);
@@ -156,7 +163,7 @@ describe("dark deployment blueprint", () => {
       "maildesk-cf.d1-preview-migrations-apply",
     ]);
     for (const operation of parsed.operation) {
-      expect(operation.migration).toHaveLength(8);
+      expect(operation.migration).toHaveLength(18);
       expect(operation.assertion).toHaveLength(11);
     }
   });

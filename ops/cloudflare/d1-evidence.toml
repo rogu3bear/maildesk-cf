@@ -1,3 +1,4 @@
+# Maildesk input contract. This file is not read by the Cloudflare CLI.
 schema_version = 1
 
 [[operation]]
@@ -7,5 +8,5 @@ description = "Read the compiler-owned body-free policy, schema, audit, and rout
 config_template = "wrangler.mail-router.toml"
 production_config = "wrangler.mail-router.production.toml"
 database_binding = "DB"
-wrangler_version = "4.110.0"
+
 projection = "maildesk_v1"

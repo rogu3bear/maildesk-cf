@@ -10,7 +10,7 @@ source intent, deployed state, and actual mail outcomes.
 
 The MVP is a public, buildable template plus a private operator instance: a Rust
 router, Cloudflare adapters, D1/R2/Queue contracts, an Access-protected Leptos
-desk, identity-authorized reply queueing, audit evidence, and governed `cfctl`
+desk, identity-authorized reply queueing, audit evidence, and governed `cf`
 provisioning. It deliberately excludes a full mailbox client, rich MIME display,
 large-team helpdesk features, broad provider fallbacks, and commercial upsells.
 

@@ -1,10 +1,8 @@
 # UI and Access Desired-State Extension
 
-Status: design contract; not yet a complete cfctl v2 capability workflow.
-
-The Cargo-Leptos UI adds account state that the current public
-`maildesk-cf` desired-state schema does not model. Production must not bypass
-`cfctl` with a direct Wrangler or dashboard mutation while this gap exists.
+The official CLI exposes account-level reusable policies. An operator must
+independently establish application attachment and exact ownership. Maildesk
+does not automate Access changes.
 
 ## Required provider surface
 
@@ -27,23 +25,19 @@ Extend the `maildesk-cf` lifecycle desired state with:
 The UI Worker still validates the Access JWT cryptographically for every route;
 an edge policy by itself is not the application authorization boundary.
 
-## Required lifecycle commands
+## Inspect the installed commands
 
-The implemented surface must support the normal governed flow:
-
-```text
-cfctl version --json
-cfctl doctor --json
-cfctl agents doctor --json
-cfctl resolve "read the exact Maildesk Access application and route state without mutation" --json
-cfctl catalog show <resolved-capability-id> --json
-cfctl guide <resolved-capability-id> --json
-cfctl call <resolved-capability-id> --profile <profile-id> --account <account-id> <exact-selectors> --json
+```bash
+cf schema zero-trust access applications get
+cf schema zero-trust access applications update
+cf schema zero-trust access policies get
+cf schema zero-trust access policies update
 ```
 
-Any write must create a PlanV2 operation through the exact resolved capability,
-then pass `plans show`, separate approval, `plans run`, `plans status`, and
-capability-specific readback.
+Inspect application and policy inventories separately. Bind all commands to
+the selected account. A matching account policy alone says nothing about its
+attachment. Require the application to reference the exact policy ID and
+verify each unrelated attachment before and after a reviewed change.
 
 Application collection readback must resolve zero or one exact owned match by
 application name plus hostname. Policy collection readback within that exact
@@ -99,7 +93,6 @@ policy drift keeps readiness false.
 
 ## Closure condition
 
-This design note is superseded only when canonical cfctl v2 capabilities,
-PlanV2 workflows, and readback model these fields and focused tests
-prove plan/apply/readback behavior. Until then, the UI/Access production plan is
-blocked rather than silently split across control planes.
+Keep automated reconciliation blocked until tests demonstrate exact ownership,
+attachment, preview, guarded execution, recovery and targeted readback. Never
+replace the whole policy collection to work around a missing operation.

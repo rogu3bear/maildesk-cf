@@ -44,7 +44,7 @@ pub fn App() -> impl IntoView {
         <Title text="maildesk-cf — Routing health, proven"/>
         <Meta
             name="description"
-            content="A Cloudflare-native routing control plane where Rust policy chooses each destination, Gmail replies preserve public identity, and cfctl proves the edge state."
+            content="A Cloudflare-native routing control plane where Rust policy chooses each destination, Gmail replies preserve public identity, and the Cloudflare CLI verifies deployed resources."
         />
 
         <Router>
@@ -277,7 +277,7 @@ fn ArchitecturePage() -> impl IntoView {
                     <article><span>"03"</span><h2>"D1 + R2"</h2><p>"D1 stores body-free policy, relay, proof, and audit metadata. R2 holds immutable policy revisions and bounded temporary MIME spools."</p><code>"routing state ≠ mailbox archive"</code></article>
                     <article><span>"04"</span><h2>"Queues"</h2><p>"Parsing, notification, indexing, and outbound attempts move asynchronously with audit evidence."</p><code>"queued ≠ delivered"</code></article>
                     <article><span>"05"</span><h2>"Routing health"</h2><p>"An authenticated operator sees declared routes, provider observations, proof state, and bounded failures without message content."</p><code>"evidence before readiness"</code></article>
-                    <article><span>"06"</span><h2>"cfctl"</h2><p>"Account reads, plans, applies, and post-change verification stay outside the runtime."</p><code>"source ≠ live Cloudflare state"</code></article>
+                    <article><span>"06"</span><h2>"Cloudflare CLI"</h2><p>"Operators preview changes and verify deployed resources outside the mail runtime."</p><code>"source ≠ live Cloudflare state"</code></article>
                 </section>
 
                 <section class="architecture-cta">
@@ -865,7 +865,7 @@ fn SiteFooter() -> impl IntoView {
     view! {
         <footer class="site-footer">
             <p>"maildesk-cf" <span>"/"</span> "Edge mail, proven."</p>
-            <p>"Rust policy · Cloudflare runtime · cfctl authority"</p>
+            <p>"Rust policy · Cloudflare runtime · Cloudflare CLI"</p>
         </footer>
     }
 }

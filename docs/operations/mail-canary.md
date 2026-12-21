@@ -87,8 +87,8 @@ Cloudflare Email Service. It remains disabled in the public example.
    switch readback. Keep the heartbeat disabled until the canary has completed
    one accepted notification and a coverage stamp.
 5. Pass the instance's production preflight and resolve exact deployment,
-   migration, Email binding and cron capabilities through cfctl. Use one
-   reviewed PlanV2 lifecycle per effect through the registered release owner.
+   migration, Email binding and cron capabilities through cf. Review each
+   exact request with the release owner and verify each effect by ID.
    Do not use raw Wrangler deployment as a substitute.
 6. Apply the state migration, deploy disabled, read back the bindings and
    hourly trigger, then enable the canary through an exact reviewed plan.
@@ -96,8 +96,8 @@ Cloudflare Email Service. It remains disabled in the public example.
    and separately confirm the notification in the configured recipient inbox.
    A mocked local sender or provider acceptance does not establish inbox receipt.
 
-When native cfctl lacks a needed deployment/trigger surface, follow
-`ops/cfctl/mail-canary.desired-state.md`; the desired state is preparation only.
+When native cf lacks a needed deployment/trigger surface, follow
+`ops/cloudflare/mail-canary.desired-state.md`; the desired state is preparation only.
 
 ## Notification recovery
 

@@ -1,27 +1,10 @@
-import { cfctlAccountTarget, cfctlExecutable } from "./cfctl-profile-contract";
-import { decodeEmailRoutingRuleSet, projectedRuleRoutesToWorker, routingRuleHasAlias } from "./cfctl-email-routing";
-// scripts/provision-email-routing.ts — governed inbound Email Routing provisioning.
-//
-// A state RECONCILER over cfctl's governed lane, not an imperative script:
-//   read observed state -> compute desired -> diff -> report bounded PlanV2
-//   requests. This script never approves or runs a Cloudflare mutation.
-//
-// Inbound aliases route to the Rust `relay_router` Worker (action type `worker`),
-// which needs no verified destination address — matching the architecture where
-// the Rust router owns policy. See docs/architecture/inbox-reply-relay.md.
-//
-// Usage:
-//   MAILDESK_CFCTL_PROFILE=<profile> \
-//   bun run scripts/provision-email-routing.ts [--plan] \
-//     [--desired-state <path>] [--domain <name>] [--cfctl <bin>] [--json]
-//
-// --plan (default) reads + diffs + preflights and drafts NOTHING. The former
-// direct --apply mode is rejected; each delta must enter the separately reviewed
-// capability call -> plans show -> approve -> run -> status lifecycle.
-
+import { checkedAccount, cfExecutable, cfProfile, cfError, cfJson, exactZone, listPages, type CfContext } from "./cf-profile-contract";
+import { decodeEmailRoutingRuleSet, readRoutingRules, projectedRuleRoutesToWorker, routingRuleHasAlias } from "./cf-email-routing";
+// Inspect an explicit account and return per-zone setup deltas for review.
+// This command never applies a routing or DNS change.
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { spawnSync } from "node:child_process";
+
 import { CanonicalDesiredTopology, requireCanonicalDesiredTopology } from "./desired-topology";
 
 type InboundMxProvider = "cloudflare_email_routing" | "google_workspace" | "external";
@@ -47,26 +30,26 @@ async function main(): Promise<void> {
 const root = resolve(import.meta.dir, "..");
 const args = process.argv.slice(2);
 const jsonOutput = args.includes("--json");
-const cfctlBin = cfctlExecutable(argValue("--cfctl"));
-const profileId = argValue("--profile") ?? process.env.MAILDESK_CFCTL_PROFILE?.trim();
+const cfBin = cfExecutable(argValue("--cf"));
+const profileId = cfProfile(argValue("--profile"));
 const domainFilter = argValue("--domain");
 const desiredStatePath = resolve(root, argValue("--desired-state") ?? defaultDesiredStatePath());
 
 if (args.includes("--apply")) {
-  console.error("direct --apply mode is retired; create and review one PlanV2 operation per delta");
+  console.error("direct --apply mode is retired; review each Cloudflare CLI dry run separately");
   process.exit(1);
 }
 if (!profileId) {
-  console.error("missing explicit cfctl profile: set MAILDESK_CFCTL_PROFILE or pass --profile");
+  console.error("select MAILDESK_CF_PROFILE, --profile, or explicit token authentication");
   process.exit(1);
 }
 const state = readDesiredState(desiredStatePath);
-const accountId = resolveProfileAccount(profileId);
+let context: CfContext;
+try { context = checkedAccount(cfBin, profileId, state.project); }
+catch (error) { console.error(cfError(error)); process.exit(1); }
 const workerScript = state.workers?.relay_router?.script_name;
 
-// Edge case 5 (non-CF domains) + --domain filter: only cloudflare_email_routing
-// domains get Email Routing mutations; google_workspace/external are skipped so
-// we never hijack a domain routed elsewhere.
+// Inspect only selected Cloudflare domains. Leave external MX ownership intact.
 const targets = state.domains.filter(
   (d) => d.inbound_mx_provider === "cloudflare_email_routing" && (!domainFilter || d.name === domainFilter),
 );
@@ -147,15 +130,15 @@ function reconcileDomain(domain: DesiredDomain) {
   }
 
   // Observe current state (edge cases 1, 2, 8 hinge on this).
-  const settings = cfctlRead("email-routing-settings-get-email-routing-settings", { zone_id: zoneId });
+  const settings = cfRead("email-routing settings get", { zone_id: zoneId });
   const observedEnabled = settings.ok && typeof settings.result?.enabled === "boolean" ? settings.result.enabled : null;
   if (observedEnabled === null) failed.push({ item: "read:settings", reason: "routing settings unavailable or malformed" });
-  const rulesRead = cfctlRead("email-routing-routing-rules-list-routing-rules", { zone_id: zoneId });
+  const rulesRead = cfRead("email-routing rules list-account", { zone_id: zoneId });
   const projection = rulesRead.ok ? decodeEmailRoutingRuleSet(rulesRead.result) : null;
   const observedRules = projection?.rules ?? [];
   const rulesKnown = projection !== null;
   if (!rulesKnown) failed.push({ item: "read:rules", reason: "routing rule inventory unavailable, malformed or incomplete" });
-  const catchAllRead = cfctlRead("email-routing-routing-rules-get-catch-all-rule", { zone_id: zoneId });
+  const catchAllRead = cfRead("email-routing rules catch-all get", { zone_id: zoneId });
   const catchAllKnown = catchAllRead.ok && typeof catchAllRead.result?.enabled === "boolean";
   if (!catchAllKnown) failed.push({ item: "read:catch-all", reason: "catch-all rule unavailable or malformed" });
 
@@ -175,7 +158,7 @@ function reconcileDomain(domain: DesiredDomain) {
 
   // Edge case 1: draft enable only when observed enabled === false.
   if (observedEnabled === false) {
-    deltas.push({ item: "enable-routing", capability: "email-routing-settings-enable-email-routing", body: undefined });
+    deltas.push({ item: "enable-routing", capability: "email-routing enable", body: undefined });
   } else if (observedEnabled === null) {
     warnings.push("could not read Email Routing settings; skipping enable (re-run to reconcile)");
   } else {
@@ -190,7 +173,7 @@ function reconcileDomain(domain: DesiredDomain) {
     const desired = desiredRule(address, workerScript ?? "");
     const existing = observedRules.filter((rule) => routingRuleHasAlias(rule, address));
     if (existing.length === 0) {
-      deltas.push({ item: `rule:${address}`, capability: "email-routing-routing-rules-create-routing-rule", body: desired });
+      deltas.push({ item: `rule:${address}`, capability: "email-routing rules create", body: desired });
     } else if (existing.length !== 1 || existing[0]!.matchers.length !== 1 ||
         !projectedRuleRoutesToWorker(existing[0]!, workerScript ?? "")) {
       // Matcher exists but action drifted (e.g. points at a different worker).
@@ -208,7 +191,7 @@ function reconcileDomain(domain: DesiredDomain) {
       already.push("catch-all");
     } else if (!desiredEnabled || workerScript) {
       deltas.push({
-        item: "catch-all", capability: "email-routing-routing-rules-update-catch-all-rule",
+        item: "catch-all", capability: "email-routing rules catch-all update",
         body: { name: "maildesk:catch-all", enabled: desiredEnabled, matchers: [{ type: "all" }],
           actions: desiredEnabled ? [{ type: "worker", value: [workerScript] }] : [{ type: "drop" }] },
       });
@@ -221,7 +204,7 @@ function reconcileDomain(domain: DesiredDomain) {
     for (const d of deltas) {
       pending.push({
         item: d.item,
-        reason: `PlanV2 required for capability ${d.capability}; resolve, inspect, and create one exact plan`,
+        reason: `Review cf ${d.capability} --dry-run for this zone before applying`,
         request: { capability_id: d.capability, selectors: { zone_id: zoneId }, body: d.body ?? null },
       });
     }
@@ -246,20 +229,8 @@ function reconcileDomain(domain: DesiredDomain) {
 
 // Edge case 4: exactly-one-active-zone, or an explicit per-domain pin.
 function resolveZone(domain: DesiredDomain): { zone_id?: string; error?: string } {
-  if (domain.zone_id) return { zone_id: domain.zone_id };
-  const res = cfctlRead("zones-get", {}, {
-    name: domain.name,
-    "account.id": accountId,
-    page: "1",
-    per_page: "5",
-  });
-  if (!res.ok) return { error: `zone lookup failed for ${domain.name}: ${res.error ?? "cfctl error"}` };
-  const zones = (Array.isArray(res.result) ? res.result : []).filter(
-    (z: { name?: string; status?: string }) => z.name === domain.name && z.status === "active",
-  );
-  if (zones.length === 0) return { error: `no active zone named ${domain.name} in the account (is it added to Cloudflare?)` };
-  if (zones.length > 1) return { error: `ambiguous: ${zones.length} active zones named ${domain.name}; pin zone_id in desired-state` };
-  return { zone_id: (zones[0] as { id: string }).id };
+  try { return { zone_id: exactZone(context, domain.name, domain.zone_id) }; }
+  catch (error) { return { error: cfError(error) }; }
 }
 
 // A per-alias literal rule routing to the relay_router Worker (edge case 5).
@@ -282,114 +253,27 @@ function ruleMatchesDesired(rule: EmailRule, worker: string): boolean {
 // Edge case 10: read the zone's MX so we can report delivery convergence and
 // warn on third-party MX — without ever mutating DNS.
 function readMx(zoneId: string, domainName: string): { records: string[] } {
-  const res = cfctlRead("dns-records-for-a-zone-list-dns-records", { zone_id: zoneId }, { type: "MX", name: domainName });
+  const res = cfRead("dns records list", { zone_id: zoneId }, { type: "MX", name: domainName });
   if (!res.ok || !Array.isArray(res.result)) return { records: [] };
   return { records: res.result.map((r: { content?: string }) => (r.content ?? "").trim()).filter(Boolean) };
 }
 
 // --------------------------------------------------------------------------
-// cfctl invocation helpers
-
-function cfctlRead(capability: string, selectors: Record<string, string>, query?: Record<string, string>): CfctlResult {
-  const sel = Object.entries(selectors).flatMap(([k, v]) => ["--selector", `${k}=${v}`]);
-  const q = Object.entries(query ?? {}).flatMap(([k, v]) => ["--query", `${k}=${v}`]);
-  const r = cfctlCall(capability, ["call", capability, ...sel, ...q]);
-  return { ok: r.ok, result: resultPayload(r.envelope.result), error: r.error };
-}
-
-function cfctlCall(capability: string, subArgs: string[]): { ok: boolean; envelope: CfctlEnvelope; error?: string } {
-  if (!profileId) throw new Error("missing explicit cfctl profile");
-  const result = spawnSync(cfctlBin, [
-    ...subArgs,
-    "--profile",
-    profileId,
-    "--account",
-    accountId,
-    "--json",
-  ], {
-    cwd: root,
-    encoding: "utf8",
-    env: process.env,
-  });
-  if (result.error) return { ok: false, envelope: {}, error: String(result.error) };
-  let envelope: CfctlEnvelope = {};
+function cfRead(command: string, selectors: { zone_id: string }, query?: { name: string; type: string }): CfResult {
+  const zone = selectors.zone_id;
+  const argv = [...command.split(" "), "--zone", zone];
   try {
-    envelope = JSON.parse(result.stdout || "{}") as CfctlEnvelope;
-  } catch {
-    return { ok: false, envelope: {}, error: `non-JSON cfctl output: ${(result.stdout || result.stderr || "").slice(0, 200)}` };
-  }
-  const hashes = (envelope.evidence ?? [])
-    .map((entry) => entry.content_hash)
-    .filter((value): value is string =>
-      typeof value === "string" && /^sha256:[a-f0-9]{64}$/.test(value)
-    );
-  const ok = result.status === 0 &&
-    envelope.schema_version === 2 &&
-    envelope.ok === true &&
-    envelope.performed === true &&
-    envelope.capability_id === capability &&
-    envelope.profile_id === profileId &&
-    envelope.account_id === accountId &&
-    !envelope.error &&
-    hashes.length > 0;
-  return { ok, envelope, ...(ok ? {} : { error: errText(envelope) ?? "ResultEnvelopeV2 binding mismatch" }) };
+    if (command === "email-routing rules list-account") return { ok: true, result: readRoutingRules(context, zone) };
+    if (query) {
+      const { records } = listPages(context, [...argv, "--name", query.name, "--type", query.type], 100);
+      if (records.some(r => r.type !== query.type || r.name !== query.name || typeof r.content !== "string")) {
+        throw new Error("CF_DNS_INVALID");
+      }
+      return { ok: true, result: records };
+    }
+    return { ok: true, result: cfJson(cfBin, argv, context).value };
+  } catch (error) { return { ok: false, error: cfError(error) }; }
 }
-
-function resolveProfileAccount(profile: string): string {
-  const result = spawnSync(cfctlBin, ["auth", "profiles", "--json"], {
-    cwd: root,
-    encoding: "utf8",
-  });
-  const envelope = parseEnvelope(result.stdout);
-  if (
-    result.status !== 0 ||
-    envelope.schema_version !== 2 ||
-    envelope.ok !== true ||
-    envelope.performed !== false ||
-    envelope.error
-  ) {
-    console.error("cfctl profile envelope is not a valid non-performing v2 result");
-    process.exit(1);
-  }
-  const resultObject = isRecord(envelope.result) ? envelope.result : {};
-  const profiles = Array.isArray(resultObject.profiles) ? resultObject.profiles.filter(isRecord) : [];
-  const selected = profiles.find((entry) => entry.id === profile);
-  if (typeof selected?.account_id !== "string" || selected.account_id.length === 0) {
-    console.error("explicit cfctl profile is not bound to an account");
-    process.exit(1);
-  }
-  if (selected.account_id !== cfctlAccountTarget(state.project)) {
-    console.error("explicit cfctl profile does not match the desired Cloudflare account");
-    process.exit(1);
-  }
-  return selected.account_id;
-}
-
-function parseEnvelope(value: string): CfctlEnvelope {
-  try {
-    return JSON.parse(value || "{}") as CfctlEnvelope;
-  } catch {
-    return {};
-  }
-}
-
-function resultPayload(value: unknown): unknown {
-  return isRecord(value) && "result" in value ? value.result : value;
-}
-
-function isRecord(value: unknown): value is Record<string, any> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-function errText(env: CfctlEnvelope | undefined): string | undefined {
-  if (!env) return undefined;
-  const e = env.error as { message?: string } | undefined;
-  const payload = isRecord(env.result) ? env.result : {};
-  const cf = Array.isArray(payload.errors) ? (payload.errors as Array<{ message?: string }>) : [];
-  return e?.message ?? (cf.map((x) => x.message).filter(Boolean).join("; ") || undefined);
-}
-
-// --------------------------------------------------------------------------
 
 function readDesiredState(path: string): DesiredState {
   try {
@@ -435,20 +319,7 @@ interface Delta {
   body: unknown;
 }
 
-interface CfctlEnvelope {
-  schema_version?: number;
-  ok?: boolean;
-  performed?: boolean;
-  capability_id?: string | null;
-  operation_id?: string;
-  profile_id?: string | null;
-  account_id?: string | null;
-  evidence?: Array<{ content_hash?: string }>;
-  result?: unknown;
-  error?: unknown;
-}
-
-interface CfctlResult {
+interface CfResult {
   ok: boolean;
   result?: any;
   error?: string;

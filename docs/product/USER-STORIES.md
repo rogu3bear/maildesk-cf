@@ -208,7 +208,7 @@ The product uses four readiness levels and must not collapse them into one green
 ### Technical Notes
 
 - Audit detail must avoid secrets and unnecessary message content.
-- Live cfctl receipts remain external evidence; tracked docs must not embed them.
+- Live cf receipts remain external evidence; tracked docs must not embed them.
 
 ### Dependencies
 

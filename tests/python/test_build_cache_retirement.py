@@ -32,7 +32,12 @@ class RetirementTests(unittest.TestCase):
         self.target = self.repo / "target"; self.target.mkdir()
         # CI's real root must not redirect a disposable foreign workspace.
         # This changes only fixture Cargo configuration, never host capabilities.
-        cargo_env = mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": str(self.target)})
+        # Cargo can place intermediates in a separate host-wide build directory.
+        # These fixtures exercise retirement inside one disposable target.
+        cargo_env = mock.patch.dict(os.environ, {
+            "CARGO_TARGET_DIR": str(self.target),
+            "CARGO_BUILD_BUILD_DIR": str(self.target),
+        })
         cargo_env.start(); self.addCleanup(cargo_env.stop)
         self.proof = self.repo / "var/proof/run"; self.proof.mkdir(parents=True)
         (self.repo / "src").mkdir()

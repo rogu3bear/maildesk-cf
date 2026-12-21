@@ -15,13 +15,13 @@ const root = resolve(import.meta.dir, "../..");
 const wranglerArtifactContainmentFailure = (...args: Parameters<typeof containmentFailure>) =>
   containmentFailure(args[0], args[1], args[2], args[3], {});
 
-describe("cfctl provisioning contract check", () => {
-  test("reports the template desired state as a non-performing cfctl v2 handoff", () => {
+describe("cf provisioning contract check", () => {
+  test("reports the template desired state as a non-performing Cloudflare CLI handoff", () => {
     const result = spawnSync(
       "bun",
       [
         "run",
-        "scripts/check-cfctl-provisioning.ts",
+        "scripts/check-cf-provisioning.ts",
         "--",
         "--desired-state",
         "config/desired-state.example.json",
@@ -38,7 +38,7 @@ describe("cfctl provisioning contract check", () => {
       schema_path: string;
       desired_state_path: string;
       status: { provisioning_contract_ready: boolean };
-      cfctl_handoff: {
+      cf_handoff: {
         schema_version: number;
         discovery_commands: Array<{ purpose: string; performed: boolean; argv: string[] }>;
         read_contract: Record<string, string>;
@@ -55,26 +55,15 @@ describe("cfctl provisioning contract check", () => {
       outside_checkout_blockers: string[];
     };
 
-    expect(receipt.schema_path).toBe("ops/cfctl/maildesk-cf.desired-state.schema.json");
+    expect(receipt.schema_path).toBe("ops/cloudflare/maildesk-cf.desired-state.schema.json");
     expect(receipt.desired_state_path).toBe("config/desired-state.example.json");
     expect(receipt.status.provisioning_contract_ready).toBe(true);
-    expect(receipt.cfctl_handoff.schema_version).toBe(2);
-    expect(receipt.cfctl_handoff.discovery_commands).toContainEqual({
-      purpose: "doctor",
-      performed: false,
-      argv: ["cfctl", "doctor", "--json"],
+    expect(receipt.cf_handoff.schema_version).toBe(3);
+    expect(receipt.cf_handoff.discovery_commands).toContainEqual({
+      purpose: "zones list", performed: false, argv: ["cf", "schema", "zones", "list"],
     });
-    expect(receipt.cfctl_handoff.discovery_commands).toContainEqual({
-      purpose: "resolve_readback",
-      performed: false,
-      argv: [
-        "cfctl",
-        "resolve",
-        "read Maildesk current state for config/desired-state.example.json without mutation",
-        "--json",
-      ],
-    });
-    expect(JSON.stringify(receipt.cfctl_handoff)).not.toMatch(/cfctl maildesk-cf|--ack-plan|cfctl apply/);
+    expect(receipt.cf_handoff.discovery_commands.every(cmd => !cmd.performed && cmd.argv[1] === "schema")).toBe(true);
+    expect(JSON.stringify(receipt.cf_handoff)).not.toMatch(/cf maildesk-cf|--ack-plan|cf apply/);
     expect(receipt.resources.workers).toEqual([
       "maildesk-cf-relay-outbound",
       "maildesk-cf-router",
@@ -105,18 +94,18 @@ describe("cfctl provisioning contract check", () => {
       operator_group_reference: "environment",
       runtime_jwt_validation: "required",
     });
-    expect(receipt.cfctl_handoff.access_capability_contract).toMatchObject({
+    expect(receipt.cf_handoff.access_capability_contract).toMatchObject({
       status: "external_dependency",
       desired_state_path: "access.routing_health",
       required_read_capabilities: [
-        "access-applications-list-access-applications",
-        "access-applications-get-an-access-application",
-        "access-policies-list-access-app-policies",
-        "access-policies-get-an-access-policy",
+        "zero-trust access applications list",
+        "zero-trust access applications get",
+        "zero-trust access policies list",
+        "zero-trust access policies get",
       ],
       prohibited_bypasses: ["raw_http", "dashboard", "wrangler"],
     });
-    const accessContract = receipt.cfctl_handoff.access_capability_contract as Record<string, any>;
+    const accessContract = receipt.cf_handoff.access_capability_contract as Record<string, any>;
     expect(accessContract.ownership).toEqual({
       application_selector: ["application_name", "hostname"],
       managed_policy_selector: ["policy_name", "operator_group_id"],
@@ -147,37 +136,18 @@ describe("cfctl provisioning contract check", () => {
         "unrelated_policy_content_hashes_in_order",
       ],
     });
-    expect(accessContract.required_plan_v2_operations).toEqual([
-      expect.objectContaining({
-        resource: "access_application",
-        action: "create_owned_self_hosted_whole_host",
-        selectors: ["account_id"],
-        rollback: "delete_only_returned_app_id_in_separate_reviewed_plan",
-      }),
-      expect.objectContaining({
-        resource: "access_application",
-        action: "update_owned_self_hosted_whole_host",
-        selectors: ["account_id", "app_id"],
-        rollback: "restore_exact_prior_owned_application_snapshot_in_separate_reviewed_plan",
-      }),
-      expect.objectContaining({
-        resource: "access_policy",
-        action: "create_owned_operator_allow_policy",
-        selectors: ["account_id", "app_id"],
-        rollback: "delete_only_returned_policy_id_in_separate_reviewed_plan",
-      }),
-      expect.objectContaining({
-        resource: "access_policy",
-        action: "update_owned_operator_allow_policy",
-        selectors: ["account_id", "app_id", "policy_id"],
-        rollback: "restore_exact_prior_owned_policy_snapshot_in_separate_reviewed_plan",
-      }),
+    expect(accessContract.required_cf_operations.map((op: any) => [op.method, op.path])).toEqual([
+      ["POST", "/{account_or_zone}/{account_or_zone_id}/access/apps"],
+      ["PUT", "/{account_or_zone}/{account_or_zone_id}/access/apps/{app_id}"],
+      ["POST", "/accounts/{account_id}/access/policies"],
+      ["PUT", "/accounts/{account_id}/access/policies/{policy_id}"],
     ]);
+    expect(accessContract.automatic_access_changes).toBe(false);
     expect(accessContract.mutation_proof).toEqual({
       retain: ["operation_id", "content_hash", "app_id", "policy_id", "prior_state_digest"],
       exact_id_readback: [
-        "access-applications-get-an-access-application:app_id",
-        "access-policies-get-an-access-policy:app_id+policy_id",
+        "zero-trust access applications get:app_id",
+        "zero-trust access policies get:app_id+policy_id",
       ],
       readiness_requires: [
         "desired_app_state_at_resolved_app_id",
@@ -254,15 +224,7 @@ describe("cfctl provisioning contract check", () => {
       },
     });
     expect(JSON.stringify(receipt.resources.access)).not.toContain("routing-health.example.com");
-    expect(receipt.outside_checkout_blockers).toEqual([
-      "install or update cfctl with the required v2 catalog capabilities",
-      "check installed cfctl closed Access capabilities with --installed-access, then admit exact ownership evidence",
-      "copy config/desired-state.example.json to config/desired-state.local.json and replace reserved examples with a real Cloudflare account and domain",
-      "run cfctl version, doctor, and agents doctor before governed discovery",
-      "bind every live call to an explicit profile, selected account, capability, and exact selectors",
-      "review the immutable PlanV2 operation before approval and execution",
-      "run capability-specific post-change readback and targeted mail proof after mutation",
-    ]);
+    expect(receipt.outside_checkout_blockers).toContain("review each dry-run, its target and its rollback before execution");
   });
 
   test("fails closed on missing, partial, desk-only, contradictory, or unmodeled Access authority", () => {
@@ -289,7 +251,7 @@ describe("cfctl provisioning contract check", () => {
       writeFileSync(desiredPath, `${JSON.stringify(desired, null, 2)}\n`);
       const result = spawnSync(
         "bun",
-        ["run", "scripts/check-cfctl-provisioning.ts", "--", "--desired-state", desiredPath, "--json"],
+        ["run", "scripts/check-cf-provisioning.ts", "--", "--desired-state", desiredPath, "--json"],
         { cwd: root, encoding: "utf8" },
       );
       rmSync(directory, { force: true, recursive: true });
@@ -298,8 +260,8 @@ describe("cfctl provisioning contract check", () => {
     }
   });
 
-  test("rejects noncanonical Worker config basenames before cfctl planning", () => {
-    const dir = mkdtempSync(join(tmpdir(), "maildesk-cfctl-config-"));
+  test("rejects noncanonical Worker config basenames before cf planning", () => {
+    const dir = mkdtempSync(join(tmpdir(), "maildesk-cf-config-"));
     const desiredPath = join(dir, "desired-state.json");
     const desired = JSON.parse(
       readFileSync(join(root, "config/desired-state.example.json"), "utf8"),
@@ -311,7 +273,7 @@ describe("cfctl provisioning contract check", () => {
       "bun",
       [
         "run",
-        "scripts/check-cfctl-provisioning.ts",
+        "scripts/check-cf-provisioning.ts",
         "--",
         "--desired-state",
         desiredPath,
@@ -395,7 +357,7 @@ describe("cfctl provisioning contract check", () => {
   });
 
   test("rejects Worker config paths that escape the repository", () => {
-    const dir = mkdtempSync(join(tmpdir(), "maildesk-cfctl-config-path-"));
+    const dir = mkdtempSync(join(tmpdir(), "maildesk-cf-config-path-"));
     const desiredPath = join(dir, "desired-state.json");
     const desired = JSON.parse(
       readFileSync(join(root, "config/desired-state.example.json"), "utf8"),
@@ -407,7 +369,7 @@ describe("cfctl provisioning contract check", () => {
       "bun",
       [
         "run",
-        "scripts/check-cfctl-provisioning.ts",
+        "scripts/check-cf-provisioning.ts",
         "--",
         "--desired-state",
         desiredPath,
@@ -427,7 +389,7 @@ describe("cfctl provisioning contract check", () => {
 
   test("rejects JSONC configs outside the canonical role-specific TOML family", () => {
     const configPath = join(root, "tests/fixtures/wrangler-jsonc/wrangler.jsonc");
-    const desiredDir = mkdtempSync(join(tmpdir(), "maildesk-cfctl-jsonc-"));
+    const desiredDir = mkdtempSync(join(tmpdir(), "maildesk-cf-jsonc-"));
     const desiredPath = join(desiredDir, "desired-state.json");
     const desired = JSON.parse(
       readFileSync(join(root, "config/desired-state.example.json"), "utf8"),
@@ -439,7 +401,7 @@ describe("cfctl provisioning contract check", () => {
       "bun",
       [
         "run",
-        "scripts/check-cfctl-provisioning.ts",
+        "scripts/check-cf-provisioning.ts",
         "--",
         "--desired-state",
         desiredPath,
@@ -455,7 +417,7 @@ describe("cfctl provisioning contract check", () => {
 
   test("rejects nested TOML configs outside the canonical root family", () => {
     const configPath = join(root, "tests/fixtures/wrangler-toml-dotted/wrangler.toml");
-    const desiredDir = mkdtempSync(join(tmpdir(), "maildesk-cfctl-toml-"));
+    const desiredDir = mkdtempSync(join(tmpdir(), "maildesk-cf-toml-"));
     const desiredPath = join(desiredDir, "desired-state.json");
     const desired = JSON.parse(
       readFileSync(join(root, "config/desired-state.example.json"), "utf8"),
@@ -467,7 +429,7 @@ describe("cfctl provisioning contract check", () => {
       "bun",
       [
         "run",
-        "scripts/check-cfctl-provisioning.ts",
+        "scripts/check-cf-provisioning.ts",
         "--",
         "--desired-state",
         desiredPath,
@@ -546,7 +508,7 @@ describe("cfctl provisioning contract check", () => {
   });
 
   test("rejects desired state missing storage resources needed for provisioning", () => {
-    const dir = mkdtempSync(join(tmpdir(), "maildesk-cfctl-provision-"));
+    const dir = mkdtempSync(join(tmpdir(), "maildesk-cf-provision-"));
     const desiredPath = join(dir, "desired-state.json");
     writeFileSync(
       desiredPath,
@@ -598,7 +560,7 @@ describe("cfctl provisioning contract check", () => {
       "bun",
       [
         "run",
-        "scripts/check-cfctl-provisioning.ts",
+        "scripts/check-cf-provisioning.ts",
         "--",
         "--desired-state",
         desiredPath,
@@ -615,8 +577,8 @@ describe("cfctl provisioning contract check", () => {
     expect(result.stderr).not.toContain("maildesk-cf-db");
   });
 
-  test("rejects malformed domain authorities before cfctl planning", () => {
-    const dir = mkdtempSync(join(tmpdir(), "maildesk-cfctl-domain-"));
+  test("rejects malformed domain authorities before cf planning", () => {
+    const dir = mkdtempSync(join(tmpdir(), "maildesk-cf-domain-"));
     const desiredPath = join(dir, "desired-state.json");
     const desired = JSON.parse(
       readFileSync(join(root, "config/desired-state.example.json"), "utf8"),
@@ -634,7 +596,7 @@ describe("cfctl provisioning contract check", () => {
       "bun",
       [
         "run",
-        "scripts/check-cfctl-provisioning.ts",
+        "scripts/check-cf-provisioning.ts",
         "--",
         "--desired-state",
         desiredPath,

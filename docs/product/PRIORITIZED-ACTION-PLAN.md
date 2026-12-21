@@ -43,7 +43,7 @@ The intended outcome is explicit, and the local Leptos and Cloudflare control-pl
 
 | Rank | Question / gap | Why it matters | Decision required? | How to resolve |
 | --- | --- | --- | --- | --- |
-| Q1 | Which private instance and route receive production traffic? | Selects real config and verification target | Yes, blocks production apply | Review private desired state and cfctl workspace binding |
+| Q1 | Which private instance and route receive production traffic? | Selects real config and verification target | Yes, blocks production apply | Review private desired state and cf workspace binding |
 | Q2 | Is Cloudflare Access the only operator identity authority? | Changes auth boundary and threat ranking | Yes, blocks security closeout | Confirm Access policy and header contract |
 | Q3 | Which task cohort supplies baseline evidence? | Prevents fictional OKR and journey confidence | No for local build | Recruit five target operators |
 | Q4 | Which outbound mode is intended at launch? | Changes bindings, sender proof, and protected actions | Yes, blocks mail-ready claim | Validate private desired state and provider readback |
@@ -76,7 +76,7 @@ The intended outcome is explicit, and the local Leptos and Cloudflare control-pl
 
 - **Why:** template proof cannot establish instance or edge readiness.
 - **What:** propagate the accepted source into the private instance and pass production preflight without printing secrets.
-- **How:** reconcile source; validate ignored policy/env; build; run closeout; prepare cfctl plans.
+- **How:** reconcile source; validate ignored policy/env; build; run closeout; preview Cloudflare changes.
 - **Confidence:** Medium.
 - **Source:** S1, S4
 - **Expected outcome / success signal:** exact private commit is instance-ready with a reviewed operation plan.
@@ -86,7 +86,7 @@ The intended outcome is explicit, and the local Leptos and Cloudflare control-pl
 #### P4. Apply and verify production
 
 - **Why:** only a governed apply and targeted readback can establish deployed truth.
-- **What:** approved cfctl execution, health/readiness checks, and bounded mail proof.
+- **What:** approved cf execution, health/readiness checks, and bounded mail proof.
 - **How:** resolve capability; read current state; inspect plan; obtain operation approval; run; verify and record evidence class.
 - **Confidence:** Medium.
 - **Source:** S1, S4
@@ -111,7 +111,7 @@ The intended outcome is explicit, and the local Leptos and Cloudflare control-pl
 | Beautiful shell masks missing real thread APIs | Medium | High | fixture data persists after backend integration starts | Bind every visible state to a typed projection or explicit preview label | S2, S3 |
 | Public and private responsibilities collapse | Medium | High | real identifiers appear in tracked diffs | Keep provider/consumer boundary and run template scrub gate | S1, S4 |
 | Reply identity is treated as a cosmetic selector | Medium | High | UI enables identities before router authorization | Server-authorize and return the selected identity before queueing | S3 |
-| Production is called complete at deploy | Medium | High | no post-change cfctl readback | Keep edge-ready and mail-ready gates separate | S4 |
+| Production is called complete at deploy | Medium | High | no post-change cf readback | Keep edge-ready and mail-ready gates separate | S4 |
 
 ## Section 7. Recommended pm-skill prompts
 

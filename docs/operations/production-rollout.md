@@ -45,7 +45,7 @@ identities. Validate it:
 cargo run --package maildesk-router --bin maildesk-policy-check -- config/policy.local.json
 ```
 
-The policy should be the source for both Worker runtime config and `cfctl`
+The policy should be the source for both Worker runtime config and `cf`
 Email Routing desired state.
 
 Compile the policy projection as a D1 import file before the governed apply:
@@ -55,41 +55,28 @@ bun run sync:route-policy -- --policy config/policy.local.json \
   --desired-state config/desired-state.local.json --out var/policy-projection.sql
 ```
 
-The generated SQL intentionally omits explicit `BEGIN TRANSACTION` and
-`COMMIT` statements. `wrangler d1 execute --file` supplies the D1 import
-transaction; adding another transaction wrapper is rejected by remote D1. The
-projection digest remains deterministic over the ordered pre-activation SQL
-batch, while atomic application is an invariant of the governed Wrangler/D1
-file import rather than syntax emitted by this compiler.
+The generated SQL omits explicit transaction statements. Treat atomic
+application, a recovery bookmark and exact readback as requirements for any
+future `cf` import. The compiler only emits private SQL. An unqualified
+import must not activate a policy.
 
 ## 3. Cloudflare Provisioning
 
-Provision through cfctl v2, using capability resolution and PlanV2 for each
-bounded mutation:
-
-```bash
-bun run check:cfctl-provisioning -- --installed --desired-state config/desired-state.local.json
-cfctl version --json
-cfctl doctor --json
-cfctl agents doctor --json
-cfctl resolve "read Maildesk current state for config/desired-state.local.json without mutation" --json
-```
-
-Keep desired state in ignored private files and verify every mutation with
-readback. The local check proves the file satisfies the app-side contract. Use
-`cfctl catalog show` and `cfctl guide` for the selected capability, then run the
-exact capability/profile/account/selector-bound call. A mutating call creates a
-plan. Review it with `cfctl plans show`; approval, execution, status, and
-post-change readback remain separate protected steps.
+Use the [Cloudflare CLI procedure](cf-contract.md) to pin the account,
+check command schemas and preview D1, R2 and Queue creation. Preserve exact
+prior state and review the requests before any change. Follow the
+[dark deployment sequence](dark-deployment.md) and require production
+preflight before an authorized write. Stop if a required operation or its
+targeted readback cannot be qualified.
 
 ## 4. Runtime Config
 
 Inbox relay loads the exact active immutable policy from the policy bucket at
 `config/policy/<sha256>.json`, with matching D1 revision and projection digest.
 Inline policy is a legacy web-desk compatibility mechanism. Follow
-[dark-deployment.md](dark-deployment.md): discover and guide `r2-put-object`,
-prepare its exact profile/account/bucket/key/body-bound plan, and retain its
-own approval, execution and readback. No raw Wrangler account mutation is an
+[dark deployment](dark-deployment.md). Inspect `cf schema r2 objects put`,
+bind the exact account, bucket, key and body digest, then record approval
+and readback for that request. No raw Wrangler account mutation is an
 alternate path. Keep private policy bytes out of arguments, logs and receipts.
 
 ## 5. Production Preflight
@@ -127,7 +114,7 @@ After deploy, verify:
 
 The relay router is email-only and the outbound Worker is queue-only. Neither
 exposes HTTP `/readyz`; that endpoint belongs to the legacy web-desk API.
-Use the isolated routing-health Worker and the cfctl evidence contract for relay
+Use the isolated routing-health Worker and the cf evidence contract for relay
 readiness. A successful legacy readiness response does not qualify the relay trio.
 
 ## 7. Outbound Reply Readiness
@@ -159,7 +146,7 @@ and build `MAILDESK_VERIFIED_SENDER_DOMAINS` from Resend domain readback.
 Production preflight also accepts `RESEND` as a local compatibility alias for
 existing ignored environment files. Resend sender-domain blockers are repaired
 in Resend and refreshed through provider readback; they do not use a Cloudflare
-PlanV2 mutation.
+sender operation.
 
 ## 8. Recovery and acceptance
 

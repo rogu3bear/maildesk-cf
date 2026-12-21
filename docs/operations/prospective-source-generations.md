@@ -62,7 +62,7 @@ not fall back to Git and cannot produce an empty passing inventory.
 | wasm-bindgen / pinned CLI tools | Nested exact alias `var/cargo-tools` into `output/cargo-tools`. Generic producer fixture/local `var` state maps to `output/build/var`, never outside-owner control/proof. Tool initialization still needs qualification. |
 | `git-candidate.ts` and `compile-dark-plan.ts` | Exact declared candidate HEAD/tree after source verification, dirty=false only while the exported source inventory verifies. Ordinary checkouts retain actual Git dirty status. |
 | template personal-data scan | Same exclusions and tracked plus non-ignored untracked inventory normally; complete exported source inventory in explicit mode. Inventory acquisition failure is no longer hidden by grep's no-match handling. |
-| cfctl command-authority tests | Exported source inventory filtered by the same script/docs/ops prefixes. No installed cfctl/provider operation added. |
+| cf command-authority tests | Exported source inventory filtered by the same script/docs/ops prefixes. No installed cf/provider operation added. |
 | live-evidence synthetic fixture HEAD | Shared candidate reader instead of direct parent-discovering Git. Fixture adapters remain synthetic; no live collection is invoked by the mapping. |
 | Python preservation tests | Still the existing full suite in ordinary CI; their own disposable Git repositories retain real Git semantics. Future execution requires that fixture creation be included in the admitted operation. No tests are skipped for lack of Git metadata. |
 | cache-lifetime wrapper / finalizer | Existing canonical owner remains unchanged. Export is not another retirement target. A later controller must supply genuine original lease FDs and complete finalization; no wrapper/finalizer activation is provided here. |
@@ -145,7 +145,7 @@ retry, network dependency fetch or whole ordinary-CI pass is supplied here.
 The policy call now adds `--locked --offline` only after the existing verified
 export observation succeeds (including its bound mutable test-copy context).
 Ordinary argv and defaults are unchanged; malformed/missing export inputs
-refuse. The actual preflight version/topology/catalog children forward the
+refuse. The actual preflight schema, account and topology checks forward the
 original descriptor numbers too. Its one selected copied-source positive test
 has a finite ten-minute cold-build budget; ordinary and other test budgets and
 assertions stay unchanged. No compiler was run by the source-only flag tests.

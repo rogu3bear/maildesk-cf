@@ -1,9 +1,10 @@
+import { isDeepStrictEqual } from "node:util";
 import { buildWorkerUploadManifest } from "./worker-upload-manifest";
-import { WORKER_MODULE_DIGEST_CAPABILITY, qualifyWorkerModules, type WorkerModuleProof } from "./worker-module-proof";
-import { decodeD1Evidence, decodePolicyObjectDigest } from "./cfctl-d1-evidence";
-import { cfctlAccountTarget, cfctlExecutable } from "./cfctl-profile-contract";
-import { decodeEmailRoutingRuleSet, projectedRuleRoutesToWorker, type EmailRoutingRule } from "./cfctl-email-routing";
-import { maildeskReadContracts } from "./cfctl-v2-command-contract";
+import { WORKER_MODULE_DIGEST_CAPABILITY, qualifyCfModules, type WorkerModuleProof } from "./worker-module-proof";
+import { decodeCfQuery, POLICY_INVENTORY_SQL } from "./cf-d1-evidence";
+import { checkedAccount, cfExecutable, cfProfile as selectedProfile, cfJson, listPages, cfError, providerId, type CfContext } from "./cf-profile-contract";
+import { readRoutingRules, projectedRuleRoutesToWorker, type EmailRoutingRule } from "./cf-email-routing";
+import { maildeskReadContracts } from "./cf-schema";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
@@ -19,10 +20,10 @@ import {
   type WorkerRuntimeProvenance,
 } from "./worker-runtime-provenance";
 import {
-  type CfctlAcceptanceProfile,
-  type CfctlCoverageBlocker,
-  type CfctlReadbackCoverage,
-  type CfctlReadbackMode,
+  type CfAcceptanceProfile,
+  type CfCoverageBlocker,
+  type CfReadbackCoverage,
+  type CfReadbackMode,
   type DarkAcceptanceSurface,
   DARK_ACCEPTANCE_CAPABILITY_IDS,
   DARK_ACCEPTANCE_SURFACES,
@@ -30,6 +31,11 @@ import {
 } from "./live-evidence-coverage";
 
 interface DesiredState extends CanonicalDesiredTopology {
+  access?: { routing_health: {
+    application_name: string; hostname: string; application_type: string; path_scope: string;
+    policy: { policy_name: string; decision: string; operator_group_id_env: string };
+  } };
+  operator_delivery?: { spool_retention_days?: number };
   project?: { account_id?: string; account_id_env?: string };
   domains: Array<{
     name: string;
@@ -59,8 +65,8 @@ interface Evidence {
   inbound_proofs?: Record<string, InboundProof>;
   google_workspace_groups?: Record<string, GoogleWorkspaceGroupObservation>;
   outbound_proofs?: Record<string, OutboundProof>;
-  cfctl_maildesk?: CfctlMaildeskEvidence;
-  cfctl_readback?: CfctlReadbackEvidence;
+  cf_maildesk?: CfMaildeskEvidence;
+  cf_readback?: CfReadbackEvidence;
 }
 
 interface ReadyzEvidence {
@@ -85,50 +91,56 @@ interface ActivePolicyEvidence {
 
 type Status = "ok" | "drift" | "missing" | "not_checked" | "not_applicable";
 
-interface CfctlMaildeskEvidence {
+interface CfMaildeskEvidence {
+  dark_inventory?: {
+    application: "matched" | "drift";
+    policy_attachment: "matched" | "drift" | "not_checked";
+    spool_lifecycle: "matched" | "drift";
+  };
   edge_ready?: boolean;
   mail_ready?: boolean;
-  domains?: Record<string, CfctlMaildeskDomainEvidence>;
+  domains?: Record<string, CfMaildeskDomainEvidence>;
   workers?: Record<string, Status>;
   worker_deployments?: Record<string, WorkerRuntimeProvenance>;
   worker_module_proofs?: Record<string, WorkerModuleProof>;
   storage?: Record<string, Status>;
+  policy_object_digest?: "unavailable_metadata_only";
   sender_domains?: Record<string, Status>;
 }
 
-interface CfctlMaildeskDomainEvidence {
+interface CfMaildeskDomainEvidence {
   email_routing?: Status;
   catch_all?: Status;
   aliases?: Record<string, Status>;
   dns_authentication?: Record<string, Status>;
 }
 
-interface CfctlReadbackEvidence {
+interface CfReadbackEvidence {
   required: boolean;
   attempted: boolean;
   transaction_complete: boolean;
-  coverage: CfctlReadbackCoverage;
+  coverage: CfReadbackCoverage;
   complete: boolean;
   profile_id?: string;
   account_id?: string;
-  receipts: CfctlReadReceipt[];
+  receipts: CfReadReceipt[];
 }
 
 interface ReadScopeManifestV1 {
   schema_version: 1;
   mode: "canary";
-  profile: CfctlAcceptanceProfile;
+  profile: CfAcceptanceProfile;
   domains: string[];
 }
 
 interface ReadScope {
-  mode: CfctlReadbackMode;
-  profile: CfctlAcceptanceProfile;
+  mode: CfReadbackMode;
+  profile: CfAcceptanceProfile;
   selected_domains: string[];
   manifest_sha256?: string;
 }
 
-interface CfctlReadReceipt {
+interface CfReadReceipt {
   capability_id: string;
   ok: boolean;
   performed: boolean;
@@ -152,24 +164,10 @@ type PaginationContract =
   | { kind: "cursor" }
   | null;
 
-interface CfctlEnvelope {
-  command?: string;
-  schema_version?: number;
-  ok?: boolean;
-  performed?: boolean;
-  capability_id?: string | null;
-  profile_id?: string | null;
-  account_id?: string | null;
-  verification?: { state?: string };
-  evidence?: Array<{ content_hash?: string }>;
-  result?: unknown;
-  error?: { code?: string } | null;
-}
-
-interface CfctlCallResult {
+interface CfCallResult {
   ok: boolean;
   result?: unknown;
-  receipt: CfctlReadReceipt;
+  receipt: CfReadReceipt;
 }
 
 interface ExpectedWorkerBinding {
@@ -230,7 +228,7 @@ const args = process.argv.slice(2);
 const desiredStatePath = resolve(root, argValue("--desired-state") ?? defaultDesiredStatePath());
 const policyPath = resolve(root, argValue("--policy") ?? defaultPolicyPath());
 const outputPath = resolve(root, argValue("--out") ?? "var/maildesk-live-evidence.json");
-const cfctlBin = cfctlExecutable(argValue("--cfctl"));
+const cfBin = cfExecutable(argValue("--cf"));
 const readyzUrl = process.env.MAILDESK_READYZ_URL ?? argValue("--readyz-url");
 const googleAdminBin = process.env.GOOGLE_ADMIN_BIN ?? argValue("--google-admin");
 const desiredStateText = readFileSync(desiredStatePath, "utf8");
@@ -244,22 +242,22 @@ if (useResend && readScope.mode === "canary") {
   throw new Error("Resend domain listing is account-global and cannot run under a domain-bounded canary scope");
 }
 const routerService = desiredState.workers.relay_router.script_name;
-const cfctlProfile = process.env.MAILDESK_CFCTL_PROFILE?.trim();
+const cfProfile = selectedProfile(argValue("--profile"));
 const evidence: Evidence = {
   generated_at: new Date().toISOString(),
 };
 
-const cfctlResult = await collectGovernedCfctlEvidence(cfctlProfile);
-evidence.cfctl_readback = cfctlResult.readback;
-if (cfctlResult.evidence) {
-  evidence.active_policy = cfctlResult.evidence.active_policy;
-  evidence.d1 = cfctlResult.evidence.d1;
-  evidence.cfctl_maildesk = cfctlResult.evidence.cfctl_maildesk;
-  evidence.zones = cfctlResult.evidence.zones;
-  evidence.email_routing = cfctlResult.evidence.email_routing;
-  evidence.dns_mx = cfctlResult.evidence.dns_mx;
+const cfResult = await collectGovernedCfEvidence(cfProfile);
+evidence.cf_readback = cfResult.readback;
+if (cfResult.evidence) {
+  evidence.active_policy = cfResult.evidence.active_policy;
+  evidence.d1 = cfResult.evidence.d1;
+  evidence.cf_maildesk = cfResult.evidence.cf_maildesk;
+  evidence.zones = cfResult.evidence.zones;
+  evidence.email_routing = cfResult.evidence.email_routing;
+  evidence.dns_mx = cfResult.evidence.dns_mx;
 }
-if (cfctlResult.readback.required && !cfctlResult.readback.transaction_complete) {
+if (cfResult.readback.required && !cfResult.readback.transaction_complete) {
   writeEvidenceAndExit(1);
 }
 
@@ -388,31 +386,31 @@ function guardedRepoLocalFile(argument: string, label: string): string {
   return path;
 }
 
-function validAcceptanceProfile(value: unknown): value is CfctlAcceptanceProfile {
+function validAcceptanceProfile(value: unknown): value is CfAcceptanceProfile {
   return value === "inventory_v1" || value === "dark_acceptance_v1";
 }
 
-async function collectGovernedCfctlEvidence(profileId: string | undefined): Promise<{
-  readback: CfctlReadbackEvidence;
-  evidence?: Pick<Evidence, "zones" | "email_routing" | "dns_mx" | "cfctl_maildesk" | "active_policy" | "d1">;
+async function collectGovernedCfEvidence(profileId: string | undefined): Promise<{
+  readback: CfReadbackEvidence;
+  evidence?: Pick<Evidence, "zones" | "email_routing" | "dns_mx" | "cf_maildesk" | "active_policy" | "d1">;
 }> {
   if (!profileId) {
     return {
-      readback: buildCfctlReadback(true, false, false, undefined, undefined, [failureReceipt("explicit-profile", false, "MAILDESK_CFCTL_PROFILE_REQUIRED")], []),
+      readback: buildCfReadback(true, false, false, undefined, undefined, [failureReceipt("explicit-profile", false, "MAILDESK_CF_PROFILE_REQUIRED")], []),
     };
   }
   if (desiredState.domains.length > 100) {
     const receipts = [failureReceipt("desired-state-domain-limit", false, "DOMAIN_LIMIT_EXCEEDED")];
     return {
-      readback: buildCfctlReadback(true, false, false, profileId, undefined, receipts, []),
+      readback: buildCfReadback(true, false, false, profileId, undefined, receipts, []),
     };
   }
 
-  const profileResult = cfctlProfileAccount(profileId);
-  const receipts: CfctlReadReceipt[] = [profileResult.receipt];
+  const profileResult = cfProfileAccount(profileId);
+  const receipts: CfReadReceipt[] = [profileResult.receipt];
   if (!profileResult.ok || !profileResult.account_id) {
     return {
-      readback: buildCfctlReadback(true, true, false, profileId, undefined, receipts, []),
+      readback: buildCfReadback(true, true, false, profileId, undefined, receipts, []),
     };
   }
   const accountId = profileResult.account_id;
@@ -424,7 +422,7 @@ async function collectGovernedCfctlEvidence(profileId: string | undefined): Prom
         localUploads[role] = await buildWorkerUploadManifest(root, worker.config);
       }
     } catch {
-      return { readback: buildCfctlReadback(true, false, false, profileId, accountId,
+      return { readback: buildCfReadback(true, false, false, profileId, accountId,
         [...receipts, failureReceipt("worker-upload-dry-run", false, "LOCAL_WORKER_UPLOAD_UNAVAILABLE")], []) };
     }
   }
@@ -432,15 +430,15 @@ async function collectGovernedCfctlEvidence(profileId: string | undefined): Prom
   const zones: string[] = [];
   const emailRouting: NonNullable<Evidence["email_routing"]> = {};
   const dnsMx: NonNullable<Evidence["dns_mx"]> = {};
-  const domains: Record<string, CfctlMaildeskDomainEvidence> = {};
+  const domains: Record<string, CfMaildeskDomainEvidence> = {};
   const senderDomains: Record<string, Status> = {};
 
   const selectedDomainNames = new Set(readScope.selected_domains);
   for (const desiredDomain of desiredState.domains
     .filter((domain) => selectedDomainNames.has(domain.name))
     .sort((left, right) => left.name.localeCompare(right.name))) {
-    const zoneCall = cfctlCall(
-      "zones-get",
+    const zoneCall = cfCall(
+      "zones list",
       profileId,
       accountId,
       [],
@@ -451,13 +449,14 @@ async function collectGovernedCfctlEvidence(profileId: string | undefined): Prom
     if (!zoneCall.ok) return incompleteReadback(profileId, accountId, receipts);
     const zoneRecords = decodePageRecords(zoneCall, validZoneRecord);
     if (!zoneRecords) return malformedReadback(profileId, accountId, receipts, zoneCall.receipt);
-    const zone = zoneRecords.find((entry) =>
+    const zone = zoneRecords.length === 1 && zoneRecords.find((entry) =>
+      isRecord(entry.account) && entry.account.id === accountId &&
       normalizeName(stringField(entry, ["name"])) === desiredDomain.name &&
       stringField(entry, ["status"]) === "active"
     );
-    const zoneId = stringField(zone, ["id"]);
-    if (!zoneId) {
-      receipts.push(failureReceipt("zones-get:expected-zone", true, "EXPECTED_ZONE_MISSING"));
+    const zoneId = zone && stringField(zone, ["id"]);
+    if (!providerId(zoneId)) {
+      receipts.push(failureReceipt("zones list:expected-zone", true, "EXPECTED_ZONE_MISSING"));
       return incompleteReadback(profileId, accountId, receipts);
     }
     zones.push(desiredDomain.name);
@@ -469,7 +468,7 @@ async function collectGovernedCfctlEvidence(profileId: string | undefined): Prom
     let aliases: string[] = [];
     if (desiredDomain.inbound_mx_provider === "cloudflare_email_routing") {
       const routingProjection = collectEmailRoutingRules(
-        "email-routing-routing-rules-list-routing-rules",
+        "email-routing rules list-account",
         profileId,
         accountId,
         [["zone_id", zoneId]],
@@ -482,7 +481,13 @@ async function collectGovernedCfctlEvidence(profileId: string | undefined): Prom
         sha256Identity(`${alias}@${desiredDomain.name}`),
         alias,
       ]));
-      aliases = routingProjection.records
+      const aliasRules = routingProjection.records.filter(rule => rule.matchers.some(m => m.value_sha256 && expectedAliasByHash.has(m.value_sha256)));
+      const identities = aliasRules.flatMap(rule => rule.matchers.map(m => m.value_sha256));
+      if (new Set(identities).size !== identities.length || aliasRules.some(rule => rule.matchers.length !== 1)) {
+        receipts.push(failureReceipt("email-routing rules list-account", true, "CF_RULE_AMBIGUOUS"));
+        return incompleteReadback(profileId, accountId, receipts);
+      }
+      aliases = aliasRules
         .filter((rule) => rule.enabled && projectedRuleRoutesToWorker(rule, routerService))
         .flatMap((rule) => rule.matchers
           .filter((matcher) => matcher.matcher_type === "literal" && matcher.field === "to")
@@ -496,8 +501,8 @@ async function collectGovernedCfctlEvidence(profileId: string | undefined): Prom
       };
     }
 
-    const dnsCall = cfctlCall(
-      "dns-records-for-a-zone-list-dns-records",
+    const dnsCall = cfCall(
+      "dns records list",
       profileId,
       accountId,
       [["zone_id", zoneId]],
@@ -516,8 +521,8 @@ async function collectGovernedCfctlEvidence(profileId: string | undefined): Prom
       .sort();
 
     if (desiredDomain.inbound_mx_provider === "cloudflare_email_routing") {
-      const settingsCall = cfctlCall(
-        "email-routing-settings-get-email-routing-settings",
+      const settingsCall = cfCall(
+        "email-routing settings get",
         profileId,
         accountId,
         [["zone_id", zoneId]],
@@ -526,8 +531,8 @@ async function collectGovernedCfctlEvidence(profileId: string | undefined): Prom
       if (!settingsCall.ok) return incompleteReadback(profileId, accountId, receipts);
       const settings = decodeSettings(settingsCall.result);
       if (!settings) return malformedReadback(profileId, accountId, receipts, settingsCall.receipt);
-      const catchAllCall = cfctlCall(
-        "email-routing-routing-rules-get-catch-all-rule",
+      const catchAllCall = cfCall(
+        "email-routing rules catch-all get",
         profileId,
         accountId,
         [["zone_id", zoneId]],
@@ -557,8 +562,8 @@ async function collectGovernedCfctlEvidence(profileId: string | undefined): Prom
       senderMode === "cloudflare_email_service" &&
       (desiredState.sender?.candidate_domains ?? []).includes(desiredDomain.name)
     ) {
-      const senderCall = cfctlCall(
-        "email-sending-subdomains-list-sending-subdomains",
+      const senderCall = cfCall(
+        "email-sending subdomains list",
         profileId,
         accountId,
         [["zone_id", zoneId]],
@@ -575,8 +580,8 @@ async function collectGovernedCfctlEvidence(profileId: string | undefined): Prom
     }
   }
 
-  const workersCall = cfctlCall(
-    "listWorkers",
+  const workersCall = cfCall(
+    "workers list",
     profileId,
     accountId,
     [["account_id", accountId]],
@@ -591,13 +596,13 @@ async function collectGovernedCfctlEvidence(profileId: string | undefined): Prom
     .map((entry) => stringField(entry, ["name", "id", "script_name"]))
     .filter((name): name is string => Boolean(name));
 
-  const d1Call = cfctlCall(
-    "d1-list-databases",
+  const d1Call = cfCall(
+    "d1 list",
     profileId,
     accountId,
     [["account_id", accountId]],
-    [["page", "1"], ["per_page", "10000"]],
-    { kind: "page", per_page: 10000 },
+    [["page", "1"], ["per_page", "100"]],
+    { kind: "page", per_page: 100 },
   );
   receipts.push(d1Call.receipt);
   if (!d1Call.ok) return incompleteReadback(profileId, accountId, receipts);
@@ -606,8 +611,8 @@ async function collectGovernedCfctlEvidence(profileId: string | undefined): Prom
   const d1Names = resourceNames(d1Records);
   const d1Ids = resourceIdentityMap(d1Records, ["uuid", "id"]);
 
-  const r2Call = cfctlCall(
-    "r2-list-buckets",
+  const r2Call = cfCall(
+    "r2 buckets list",
     profileId,
     accountId,
     [["account_id", accountId]],
@@ -620,7 +625,7 @@ async function collectGovernedCfctlEvidence(profileId: string | undefined): Prom
   if (!r2Records) return malformedReadback(profileId, accountId, receipts, r2Call.receipt);
   const r2Names = resourceNames(r2Records);
 
-  const queueCall = cfctlCall("queues-list", profileId, accountId, [["account_id", accountId]]);
+  const queueCall = cfCall("queues list", profileId, accountId, [["account_id", accountId]]);
   receipts.push(queueCall.receipt);
   if (!queueCall.ok) return incompleteReadback(profileId, accountId, receipts);
   const queueRecords = decodePlainRecords(queueCall.result, validQueueRecord);
@@ -637,11 +642,11 @@ async function collectGovernedCfctlEvidence(profileId: string | undefined): Prom
   }
   const queueId = queueIds.get(expectedConsumer.queue_name);
   if (!queueId) {
-    receipts.push(failureReceipt("queues-list:expected-queue", true, "EXPECTED_QUEUE_MISSING"));
+    receipts.push(failureReceipt("queues list:expected-queue", true, "EXPECTED_QUEUE_MISSING"));
     return incompleteReadback(profileId, accountId, receipts);
   }
-  const consumersCall = cfctlCall(
-    "queues-list-consumers",
+  const consumersCall = cfCall(
+    "queues consumers list",
     profileId,
     accountId,
     [["queue_id", queueId], ["account_id", accountId]],
@@ -664,18 +669,8 @@ async function collectGovernedCfctlEvidence(profileId: string | undefined): Prom
   const moduleProofs: Record<string, WorkerModuleProof> = {};
   const candidateHead = collectGitCandidate(root).candidate.head;
   for (const [role, worker] of Object.entries(desiredState.workers)) {
-    const settingsCall = cfctlCall(
-      "worker-script-get-settings",
-      profileId,
-      accountId,
-      [["account_id", accountId], ["script_name", worker.script_name]],
-    );
-    receipts.push(settingsCall.receipt);
-    if (!settingsCall.ok) return incompleteReadback(profileId, accountId, receipts);
-    const bindings = decodeWorkerBindings(settingsCall.result);
-    if (!bindings) return malformedReadback(profileId, accountId, receipts, settingsCall.receipt);
-    const deploymentsCall = cfctlCall(
-      "worker-deployments-list-deployments",
+    const deploymentsCall = cfCall(
+      "workers deployments list",
       profileId,
       accountId,
       [["account_id", accountId], ["script_name", worker.script_name]],
@@ -705,8 +700,8 @@ async function collectGovernedCfctlEvidence(profileId: string | undefined): Prom
       ));
       return incompleteReadback(profileId, accountId, receipts);
     }
-    const versionCall = cfctlCall(
-      "worker-versions-get-version-detail",
+    const versionCall = cfCall(
+      "workers versions get",
       profileId,
       accountId,
       [
@@ -717,6 +712,8 @@ async function collectGovernedCfctlEvidence(profileId: string | undefined): Prom
     );
     receipts.push(versionCall.receipt);
     if (!versionCall.ok) return incompleteReadback(profileId, accountId, receipts);
+    const bindings = decodeWorkerBindings(versionCall.result);
+    if (!bindings) return malformedReadback(profileId, accountId, receipts, versionCall.receipt);
     try {
       workerDeployments[role] = projectWorkerRuntimeProvenance({
         scriptName: worker.script_name,
@@ -731,12 +728,12 @@ async function collectGovernedCfctlEvidence(profileId: string | undefined): Prom
       return incompleteReadback(profileId, accountId, receipts);
     }
     if (localUploads[role]) {
-      const modulesCall = cfctlCall(WORKER_MODULE_DIGEST_CAPABILITY, profileId, accountId, [
+      const modulesCall = cfCall(WORKER_MODULE_DIGEST_CAPABILITY, profileId, accountId, [
         ["account_id", accountId], ["worker_id", worker.script_name], ["version_id", activeVersionId],
       ]);
       receipts.push(modulesCall.receipt);
       if (!modulesCall.ok) return incompleteReadback(profileId, accountId, receipts);
-      const activeAfter = cfctlCall("worker-deployments-list-deployments", profileId, accountId,
+      const activeAfter = cfCall("workers deployments list", profileId, accountId,
         [["account_id", accountId], ["script_name", worker.script_name]]);
       receipts.push(activeAfter.receipt);
       if (!activeAfter.ok) return incompleteReadback(profileId, accountId, receipts);
@@ -745,7 +742,7 @@ async function collectGovernedCfctlEvidence(profileId: string | undefined): Prom
             `sha256:${createHash("sha256").update(readFileSync(resolve(root, worker.config))).digest("hex")}` !== localUploads[role].config_sha256) {
           throw new Error("Worker upload inputs changed during readback");
         }
-        moduleProofs[role] = qualifyWorkerModules(localUploads[role], modulesCall.result,
+        moduleProofs[role] = qualifyCfModules(localUploads[role], modulesCall.result,
           activeVersionId, activeWorkerVersionId(activeAfter.result));
       } catch {
         modulesCall.receipt.ok = false;
@@ -767,7 +764,7 @@ async function collectGovernedCfctlEvidence(profileId: string | undefined): Prom
     queue: includesStatus(queueNames, desiredState.storage.queue) === "ok" ? consumerStatus : "missing",
     dead_letter_queue: includesStatus(queueNames, desiredState.storage.dead_letter_queue),
   };
-  const maildeskEvidence: CfctlMaildeskEvidence = {
+  const maildeskEvidence: CfMaildeskEvidence = {
     edge_ready: false,
     mail_ready: false,
     domains,
@@ -778,34 +775,43 @@ async function collectGovernedCfctlEvidence(profileId: string | undefined): Prom
     ...(senderMode === "cloudflare_email_service" ? { sender_domains: senderDomains } : {}),
   };
 
-  let privateEvidence: ReturnType<typeof decodeD1Evidence> = null;
-  let objectDigest: string | null = null;
-  // A canary domain scope does not authorize an account-wide private projection.
+  const admitted: DarkAcceptanceSurface[] = [];
+  if (Object.keys(desiredState.workers).every(role => workers[role] === "ok" &&
+      moduleProofs[role]?.artifact_bytes_verified === true)) admitted.push("worker_deployment_identity");
+  let privateEvidence: ReturnType<typeof decodeCfQuery> = null;
   if (readScope.mode !== "canary") {
     const databaseId = d1Ids.get(desiredState.storage.d1_database);
-    const pack = readWranglerConfig(".cfctl/operations/d1-evidence.toml");
-    const operations = Array.isArray(pack?.operation) ? pack.operation.filter((item: unknown) => isRecord(item) && item.projection === "maildesk_v1") : [];
-    const operation = operations.length === 1 && isRecord(operations[0]) ? operations[0] : null;
-    if (!databaseId || !operation || typeof operation.id !== "string" || typeof operation.production_config !== "string" || operation.database_binding !== "DB") {
-      receipts.push(failureReceipt("workspace-d1-evidence", false, "LOCAL_CONTRACT_MALFORMED"));
+    if (!databaseId || !/^[a-f0-9-]{36}$/.test(databaseId)) {
+      receipts.push(failureReceipt("d1 query", false, "CF_DATABASE_UNRESOLVED"));
       return incompleteReadback(profileId, accountId, receipts);
     }
-    const config = operation.production_config as string;
-    const d1 = cfctlCall(operation.id, profileId, accountId, [["account_id", accountId], ["database_id", databaseId]], [["config", config], ["binding", "DB"]]);
+    const d1 = cfCall("d1 query", profileId, accountId, [["database_id", databaseId]]);
     receipts.push(d1.receipt);
     if (!d1.ok) return incompleteReadback(profileId, accountId, receipts);
-    privateEvidence = decodeD1Evidence(d1.result, databaseId);
+    privateEvidence = decodeCfQuery(d1.result, databaseId);
     if (!privateEvidence) return malformedReadback(profileId, accountId, receipts, d1.receipt);
-    const objectKey = privateEvidence.active_policy.active_policy_r2_key;
-    const r2 = cfctlCall("r2-get-private-object-digest", profileId, accountId, [["account_id", accountId], ["bucket_name", desiredState.storage.r2_policy_bucket], ["object_key", objectKey]]);
-    receipts.push(r2.receipt);
-    if (!r2.ok) return incompleteReadback(profileId, accountId, receipts);
-    objectDigest = decodePolicyObjectDigest(r2.result, accountId, desiredState.storage.r2_policy_bucket, objectKey);
-    if (!objectDigest) return malformedReadback(profileId, accountId, receipts, r2.receipt);
+    const key = privateEvidence.active_policy.active_policy_r2_key;
+    const metadata = cfCall("r2 objects list", profileId, accountId,
+      [["bucket_name", desiredState.storage.r2_policy_bucket], ["object_key", key]]);
+    receipts.push(metadata.receipt);
+    if (!metadata.ok) return incompleteReadback(profileId, accountId, receipts);
+    if (!Array.isArray(metadata.result) || metadata.result.length !== 1 || metadata.result[0]?.key !== key) {
+      return malformedReadback(profileId, accountId, receipts, metadata.receipt);
+    }
+    // Neither the key nor an ETag proves the object SHA-256. Keep the
+    // active-policy proof absent until independently bound bytes are available.
+    maildeskEvidence.policy_object_digest = "unavailable_metadata_only";
+    if (readScope.profile === "dark_acceptance_v1") {
+      const inventory = readDarkInventory({ bin: cfBin, profile: profileId, account: accountId }, receipts);
+      if (!inventory) return incompleteReadback(profileId, accountId, receipts);
+      maildeskEvidence.dark_inventory = inventory;
+      if (inventory.spool_lifecycle === "matched") admitted.push("r2_spool_lifecycle");
+      // Discovered Access IDs cannot establish continuity with a prior approved operation.
+    }
   }
 
   return {
-    readback: buildCfctlReadback(
+    readback: buildCfReadback(
       true,
       true,
       true,
@@ -813,29 +819,88 @@ async function collectGovernedCfctlEvidence(profileId: string | undefined): Prom
       accountId,
       receipts,
       zones,
-      Object.keys(desiredState.workers).every((role) => workers[role] === "ok" &&
-        moduleProofs[role]?.artifact_bytes_verified === true) ? ["worker_deployment_identity"] : [],
+      admitted,
     ),
     evidence: {
       zones: zones.sort(),
       email_routing: emailRouting,
       dns_mx: dnsMx,
-      cfctl_maildesk: maildeskEvidence,
-      ...(privateEvidence && objectDigest ? { d1: privateEvidence.d1, active_policy: { ...privateEvidence.active_policy, object_key: privateEvidence.active_policy.active_policy_r2_key, object_sha256: objectDigest } } : {}),
+      cf_maildesk: maildeskEvidence,
+      ...(privateEvidence ? { d1: privateEvidence.d1 } : {}),
     },
   };
 }
 
-function buildCfctlReadback(
+function readDarkInventory(ctx: CfContext, receipts: CfReadReceipt[]): CfMaildeskEvidence["dark_inventory"] {
+  const desired = desiredState.access?.routing_health;
+  const bucket = desiredState.storage.r2_spool_bucket;
+  if (!desired?.application_name || !desired.hostname || !desired.policy?.policy_name ||
+      !/^[a-z0-9][a-z0-9-]{1,62}$/.test(bucket)) {
+    receipts.push(failureReceipt("dark-inventory", false, "LOCAL_CONTRACT_MALFORMED"));
+    return;
+  }
+  let command = "";
+  const exact = (resource: "applications" | "policies", name: string, hostname?: string) => {
+    command = `zero-trust access ${resource} list`;
+    const { records, pages } = listPages(ctx, command.split(" "));
+    const candidates = records.filter(row => row.name === name || (hostname && row.domain === hostname));
+    const id = candidates[0]?.id;
+    if (candidates.length !== 1 || candidates[0]?.name !== name ||
+        typeof id !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) {
+      throw new Error("CF_ACCESS_IDENTITY_UNRESOLVED");
+    }
+    const receipt = observed(command, { id });
+    receipt.pagination = { kind: "page", total_pages: pages, total_count: records.length, terminal: true };
+    receipts.push(receipt);
+    command = `zero-trust access ${resource} get`;
+    const { value } = cfJson(ctx.bin, [...command.split(" "), id], ctx);
+    if (!isRecord(value) || value.id !== id || value.name !== name) throw new Error("CF_ACCESS_IDENTITY_MISMATCH");
+    receipts.push(observed(command, value));
+    return value;
+  };
+  try {
+    const app = exact("applications", desired.application_name, desired.hostname);
+    const policy = exact("policies", desired.policy.policy_name);
+    const appMatches = desired.application_type === "self_hosted" && desired.path_scope === "all_routes" &&
+      app.type === desired.application_type && app.domain === desired.hostname &&
+      (app.destinations === undefined || isDeepStrictEqual(app.destinations, [{ type: "public", uri: desired.hostname }]));
+    const groupKey = desired.policy.operator_group_id_env;
+    const group = /^MAILDESK_[A-Z0-9_]+$/.test(groupKey) ? process.env[groupKey] : undefined;
+    const attached = Array.isArray(app.policies) && app.policies.length === 1 &&
+      isRecord(app.policies[0]) && app.policies[0].id === policy.id;
+    const policyMatches = appMatches && attached && desired.policy.decision === "allow" &&
+      policy.decision === "allow" && isDeepStrictEqual(policy.include, [{ group: { id: group } }]) &&
+      isDeepStrictEqual(policy.exclude, []) && isDeepStrictEqual(policy.require, []);
+
+    command = "r2 buckets lifecycle get";
+    const { value } = cfJson(ctx.bin, [...command.split(" "), bucket], ctx);
+    if (!isRecord(value) || !Array.isArray(value.rules) || !value.rules.every(isRecord)) {
+      throw new Error("CF_LIFECYCLE_INVALID");
+    }
+    const expected = JSON.parse(readFileSync(resolve(root, "ops/cloudflare/relay-spool-lifecycle.example.json"), "utf8"));
+    const matches = desiredState.operator_delivery?.spool_retention_days === 7 && isDeepStrictEqual(value, expected);
+    receipts.push(observed(command, value));
+    return {
+      application: appMatches ? "matched" : "drift",
+      policy_attachment: !group ? "not_checked" : policyMatches ? "matched" : "drift",
+      spool_lifecycle: matches ? "matched" : "drift",
+    };
+  } catch (error) {
+    receipts.push(failureReceipt(command, true, cfError(error)));
+    return undefined;
+  }
+}
+
+function buildCfReadback(
   required: boolean,
   attempted: boolean,
   transactionComplete: boolean,
   profileId: string | undefined,
   accountId: string | undefined,
-  receipts: CfctlReadReceipt[],
+  receipts: CfReadReceipt[],
   observedDomains: string[],
   successfulAcceptanceSurfaces: DarkAcceptanceSurface[] = [],
-): CfctlReadbackEvidence {
+): CfReadbackEvidence {
   const requiredCapabilityIds = requiredInventoryCapabilityIds();
   const failedCapabilityIds = unique(receipts
     .filter((receipt) =>
@@ -873,7 +938,7 @@ function buildCfctlReadback(
     .filter((surface) => requiredAcceptanceSurfaces.includes(surface));
   const missingAcceptanceSurfaces = requiredAcceptanceSurfaces
     .filter((surface) => !admittedAcceptanceSurfaces.includes(surface));
-  const blockers: CfctlCoverageBlocker[] = [];
+  const blockers: CfCoverageBlocker[] = [];
   if (readScope.mode === "canary") blockers.push({ code: "PARTIAL_DESIRED_SCOPE" });
   if (readScope.profile === "inventory_v1") {
     blockers.push({ code: "ACCEPTANCE_PROFILE_INVENTORY_ONLY" });
@@ -896,7 +961,7 @@ function buildCfctlReadback(
     capability_id,
   })));
 
-  const coverage: CfctlReadbackCoverage = {
+  const coverage: CfReadbackCoverage = {
     mode: readScope.mode,
     profile: readScope.profile,
     desired_state_sha256: desiredStateSha256,
@@ -938,258 +1003,110 @@ function requiredInventoryCapabilityIds(): string[] {
     senderDomains: senderMode === "cloudflare_email_service" &&
       selected.some((domain) => (desiredState.sender?.candidate_domains ?? []).includes(domain.name)),
     darkAcceptance: readScope.profile === "dark_acceptance_v1",
-  }).map((contract) => contract.id).concat(args.includes("--verify-worker-modules")
+  }).filter(c => readScope.mode !== "canary" || !["d1 query", "r2 objects list"].includes(c.id)).map((contract) => contract.id).concat(args.includes("--verify-worker-modules")
     ? [WORKER_MODULE_DIGEST_CAPABILITY] : []);
 }
 
 function incompleteReadback(
   profileId: string,
   accountId: string,
-  receipts: CfctlReadReceipt[],
-): { readback: CfctlReadbackEvidence } {
+  receipts: CfReadReceipt[],
+): { readback: CfReadbackEvidence } {
   return {
-    readback: buildCfctlReadback(true, true, false, profileId, accountId, receipts, []),
+    readback: buildCfReadback(true, true, false, profileId, accountId, receipts, []),
   };
 }
 
 function malformedReadback(
   profileId: string,
   accountId: string,
-  receipts: CfctlReadReceipt[],
-  receipt: CfctlReadReceipt,
-): { readback: CfctlReadbackEvidence } {
+  receipts: CfReadReceipt[],
+  receipt: CfReadReceipt,
+): { readback: CfReadbackEvidence } {
   receipt.ok = false;
-  receipt.error_code = "CFCTL_RESULT_SHAPE_MALFORMED";
+  receipt.error_code = "CF_RESULT_SHAPE_MALFORMED";
   return incompleteReadback(profileId, accountId, receipts);
 }
 
-function cfctlProfileAccount(profileId: string): {
-  ok: boolean;
-  account_id?: string;
-  receipt: CfctlReadReceipt;
-} {
-  const result = spawnSync(cfctlBin, ["auth", "profiles", "--json"], {
-    cwd: root,
-    encoding: "utf8",
-  });
-  if (result.status !== 0) {
-    return { ok: false, receipt: failureReceipt("auth-profiles", false, "CFCTL_COMMAND_FAILED") };
-  }
-  const envelope = parseJson<CfctlEnvelope>(result.stdout);
-  if (!envelope) {
-    return { ok: false, receipt: failureReceipt("auth-profiles", false, "CFCTL_ENVELOPE_MALFORMED") };
-  }
-  if (envelope.schema_version !== 2) {
-    return {
-      ok: false,
-      receipt: failureReceipt("auth-profiles", false, "CFCTL_ENVELOPE_VERSION_MISMATCH"),
-    };
-  }
-  if (envelope.command !== "auth profiles" || envelope.ok !== true || envelope.performed !== false || envelope.error) {
-    return {
-      ok: false,
-      receipt: failureReceipt(
-        "auth-profiles",
-        envelope.performed === true,
-        envelope.error?.code ?? "CFCTL_PROFILE_ENVELOPE_INVALID",
-      ),
-    };
-  }
-  const profiles = resultRecords((envelope?.result as { profiles?: unknown } | undefined)?.profiles);
-  const profile = profiles.find((entry) => stringField(entry, ["id"]) === profileId);
-  const accountId = stringField(profile, ["account_id"]);
-  if (!accountId) {
-    return {
-      ok: false,
-      receipt: failureReceipt("auth-profiles", false, "PROFILE_ACCOUNT_UNAVAILABLE"),
-    };
-  }
-  const expectedAccount = cfctlAccountTarget(desiredState.project);
-  if (!expectedAccount || expectedAccount !== accountId) {
-    return { ok: false, receipt: failureReceipt("auth-profiles", false, "PROFILE_ACCOUNT_TARGET_MISMATCH") };
-  }
-  return {
-    ok: true,
-    account_id: accountId,
-    receipt: {
-      capability_id: "auth-profiles",
-      ok: true,
-      performed: false,
-      verification_state: envelope.verification?.state ?? "not_applicable",
-      evidence_hashes: [],
-    },
-  };
+function observed(command: string, value: unknown): CfReadReceipt {
+  return { capability_id: command, ok: true, performed: true, verification_state: "observed",
+    evidence_hashes: [`sha256:${sha256(JSON.stringify(value))}`] };
 }
 
-function cfctlCall(
-  capabilityId: string,
-  profileId: string,
-  accountId: string,
-  selectors: Array<[string, string]>,
-  query: Array<[string, string]> = [],
-  paginationContract: PaginationContract = null,
-): CfctlCallResult {
-  const commandArgs = [
-    "call",
-    capabilityId,
-    ...selectors.flatMap(([name, value]) => ["--selector", `${name}=${value}`]),
-    ...query.flatMap(([name, value]) => ["--query", `${name}=${value}`]),
-    "--profile",
-    profileId,
-    "--account",
-    accountId,
-    "--json",
-  ];
-  const result = spawnSync(cfctlBin, commandArgs, { cwd: root, encoding: "utf8" });
-  const envelope = parseJson<CfctlEnvelope>(result.status === 0 ? result.stdout : result.stderr);
-  const boundEnvelope =
-    envelope?.schema_version === 2 &&
-      envelope.command === "call" &&
-      envelope.capability_id === capabilityId &&
-      envelope.profile_id === profileId &&
-      envelope.account_id === accountId
-      ? envelope
-      : null;
-  const bindingOk = Boolean(
-    result.status === 0 &&
-    boundEnvelope?.ok === true &&
-    boundEnvelope.performed === true &&
-    !boundEnvelope.error &&
-    (capabilityId !== WORKER_MODULE_DIGEST_CAPABILITY || boundEnvelope.verification?.state === "passed") &&
-    receiptFromEnvelope(capabilityId, boundEnvelope).evidence_hashes.length > 0,
-  );
-  const receipt = boundEnvelope
-    ? receiptFromEnvelope(capabilityId, boundEnvelope)
-    : failureReceipt(
-      capabilityId,
-      false,
-      !envelope
-        ? "CFCTL_COMMAND_FAILED"
-        : envelope.schema_version !== 2
-          ? "CFCTL_ENVELOPE_VERSION_MISMATCH"
-          : "CFCTL_ENVELOPE_BINDING_MISMATCH",
-    );
-  const pagination = paginationStatus(boundEnvelope?.result, paginationContract);
-  if (pagination.summary) receipt.pagination = pagination.summary;
-  const ok = bindingOk && pagination.ok;
-  if (!ok && !receipt.error_code) {
-    receipt.ok = false;
-    receipt.error_code = bindingOk
-      ? pagination.error_code ?? "CFCTL_PAGINATION_MALFORMED"
-      : "CFCTL_ENVELOPE_BINDING_MISMATCH";
+function cfProfileAccount(profileId: string): { ok: boolean; account_id?: string; receipt: CfReadReceipt } {
+  try {
+    const context = checkedAccount(cfBin, profileId, desiredState.project);
+    return { ok: true, account_id: context.account, receipt: observed("accounts get", { id: context.account }) };
+  } catch (error) {
+    return { ok: false, receipt: failureReceipt("accounts get", false, cfError(error)) };
   }
-  return { ok, result: ok ? boundEnvelope?.result : undefined, receipt };
 }
 
-function collectEmailRoutingRules(
-  capabilityId: string,
-  profileId: string,
-  accountId: string,
-  selectors: Array<[string, string]>,
-): { ok: boolean; records?: EmailRoutingRule[]; receipts: CfctlReadReceipt[] } {
-  const call = cfctlCall(capabilityId, profileId, accountId, selectors);
-  const receipts = [call.receipt];
-  if (!call.ok) return { ok: false, receipts };
-
-  const projection = isRecord(call.result) ? decodeEmailRoutingRuleSet(call.result.result) : null;
-  if (!projection) {
-    call.receipt.ok = false;
-    call.receipt.error_code = "CFCTL_RESULT_SHAPE_MALFORMED";
-    return { ok: false, receipts };
-  }
-  call.receipt.pagination = {
-    kind: "page_probe",
-    per_page: projection.page_size,
-    total_pages: projection.pages,
-    total_count: projection.rule_count,
-    item_count: projection.rule_count,
-    terminal: projection.complete,
-  };
-  return { ok: true, records: projection.rules, receipts };
-}
-
-function paginationStatus(value: unknown, contract: PaginationContract): {
-  ok: boolean;
-  error_code?: string;
-  summary?: NonNullable<CfctlReadReceipt["pagination"]>;
-} {
-  if (!contract) return { ok: true };
-  if (!isRecord(value) || !isRecord(value.result_info)) {
-    return { ok: false, error_code: "CFCTL_PAGINATION_MALFORMED" };
-  }
-  const info = value.result_info;
-  if (contract.kind === "cursor") {
-    if (!("cursor" in info) || (info.cursor !== null && typeof info.cursor !== "string")) {
-      return { ok: false, error_code: "CFCTL_PAGINATION_MALFORMED" };
+function cfCall(command: string, profile: string, account: string, selectors: Array<[string, string]>,
+                query: Array<[string, string]> = [], pagination: PaginationContract = null): CfCallResult {
+  const ctx: CfContext = { bin: cfBin, profile, account };
+  const s = Object.fromEntries(selectors);
+  const q = Object.fromEntries(query);
+  try {
+    const args = command.split(" ");
+    if (s.account_id && s.account_id !== account) throw new Error("CF_ACCOUNT_MISMATCH");
+    if (s.zone_id) args.push("--zone", s.zone_id);
+    if (command === "zones list") args.push("--name", q.name!, "--account-id", account);
+    if (command === "dns records list") args.push("--name", q.name!, "--type", "MX");
+    if (pagination?.kind === "page" || command === "queues list") {
+      const perPage = pagination?.kind === "page" ? pagination.per_page : 50;
+      const { records, pages } = listPages(ctx, args, perPage);
+      const receipt = observed(command, records);
+      receipt.pagination = { kind: "page", total_pages: pages, per_page: perPage, total_count: records.length, terminal: true };
+      return { ok: true, receipt, result: { result: records } };
     }
-    const cursorPresent = typeof info.cursor === "string" && info.cursor.length > 0;
-    return {
-      ok: !cursorPresent,
-      ...(cursorPresent ? { error_code: "CFCTL_PAGINATION_INCOMPLETE" } : {}),
-      summary: { kind: "cursor", cursor_present: cursorPresent },
-    };
-  }
-
-  for (const cursor of [info.cursor, isRecord(info.cursors) ? info.cursors.after : info.cursors]) {
-    if (cursor !== undefined && cursor !== null && typeof cursor !== "string") {
-      return { ok: false, error_code: "CFCTL_PAGINATION_MALFORMED" };
+    if (command === "r2 buckets list") {
+      const { value, info } = cfJson(cfBin, [...args, "--per-page", "1000"], ctx);
+      const buckets = Array.isArray(value) ? value : isRecord(value) ? value.buckets : null;
+      if (!Array.isArray(buckets) || !info || info.cursor || info.is_truncated || buckets.length >= 1000 ||
+          (info.count !== undefined && info.count !== buckets.length)) throw new Error("CF_PAGINATION_INVALID");
+      const receipt = observed(command, buckets);
+      receipt.pagination = { kind: "cursor", cursor_present: false, terminal: true, item_count: buckets.length };
+      return { ok: true, receipt, result: { result: { buckets } } };
     }
-    if (typeof cursor === "string" && cursor.length > 0) {
-      return { ok: false, error_code: "CFCTL_PAGINATION_INCOMPLETE" };
+    if (command === "queues consumers list") args.push("--queue-id", s.queue_id!);
+    else if (command === "workers deployments list") args.push("--worker", s.script_name!);
+    else if (command === "workers versions get" || command === WORKER_MODULE_DIGEST_CAPABILITY) {
+      args.splice(3, 0, s.version_id!);
+      args.push("--worker", s.worker_id ?? s.script_name!);
+    } else if (command === "d1 query") args.push(s.database_id!, "--sql", POLICY_INVENTORY_SQL);
+    else if (command === "r2 objects list") args.push("--bucket-name", s.bucket_name!, "--prefix", s.object_key!, "--per-page", "2");
+    else if (!["email-sending subdomains list", "email-routing settings get", "email-routing rules catch-all get"].includes(command)) {
+      throw new Error("CF_UNSUPPORTED_READ");
     }
+    const { value, info } = cfJson(cfBin, args, ctx);
+    if (info?.cursor || info?.is_truncated || (Array.isArray(value) && info?.total_count !== undefined &&
+        info.total_count !== value.length)) throw new Error("CF_PAGINATION_INVALID");
+    const direct = ["d1 query", "r2 objects list", WORKER_MODULE_DIGEST_CAPABILITY].includes(command);
+    const data = command === "workers deployments list" && Array.isArray(value) ? { deployments: value } : value;
+    return { ok: true, receipt: observed(command, value), result: direct ? data : { result: data } };
+  } catch (error) {
+    return { ok: false, receipt: failureReceipt(command, true, cfError(error)) };
   }
-
-  const page = integerField(info, "page");
-  const perPage = integerField(info, "per_page");
-  const totalPages = integerField(info, "total_pages");
-  const totalCount = integerField(info, "total_count");
-  if (
-    page !== 1 ||
-    perPage !== contract.per_page ||
-    totalPages === null ||
-    totalPages < 0 ||
-    totalCount === null ||
-    totalCount < 0
-  ) {
-    return { ok: false, error_code: "CFCTL_PAGINATION_MALFORMED" };
-  }
-  const incomplete = totalPages > 1 || totalCount > contract.per_page;
-  return {
-    ok: !incomplete,
-    ...(incomplete ? { error_code: "CFCTL_PAGINATION_INCOMPLETE" } : {}),
-    summary: {
-      kind: "page",
-      page,
-      per_page: perPage,
-      total_pages: totalPages,
-      total_count: totalCount,
-    },
-  };
 }
 
-function integerField(value: Record<string, unknown>, name: string): number | null {
-  const field = value[name];
-  return typeof field === "number" && Number.isInteger(field) ? field : null;
-}
-
-function receiptFromEnvelope(capabilityId: string, envelope: CfctlEnvelope): CfctlReadReceipt {
-  return {
-    capability_id: capabilityId,
-    ok: envelope.ok === true,
-    performed: envelope.performed === true,
-    verification_state: envelope.verification?.state ?? "missing",
-    evidence_hashes: (envelope.evidence ?? [])
-      .map((entry) => entry.content_hash)
-      .filter((value): value is string => typeof value === "string" && /^sha256:[a-f0-9]{64}$/.test(value)),
-    ...(envelope.error?.code ? { error_code: envelope.error.code } : {}),
-  };
+function collectEmailRoutingRules(command: string, profile: string, account: string, selectors: Array<[string, string]>):
+    { ok: boolean; records?: EmailRoutingRule[]; receipts: CfReadReceipt[] } {
+  try {
+    const projection = readRoutingRules({ bin: cfBin, profile, account }, Object.fromEntries(selectors).zone_id!);
+    const receipt = observed(command, projection);
+    receipt.pagination = { kind: "page", total_pages: projection.pages, total_count: projection.rule_count, terminal: true };
+    return { ok: true, receipts: [receipt], records: projection.rules };
+  } catch (error) {
+    return { ok: false, receipts: [failureReceipt(command, true, cfError(error))] };
+  }
 }
 
 function failureReceipt(
   capabilityId: string,
   performed: boolean,
   errorCode: string,
-): CfctlReadReceipt {
+): CfReadReceipt {
   return {
     capability_id: capabilityId,
     ok: false,
@@ -1201,7 +1118,7 @@ function failureReceipt(
 }
 
 function decodePageRecords(
-  call: CfctlCallResult,
+  call: CfCallResult,
   validate: (value: Record<string, unknown>) => boolean,
 ): Array<Record<string, unknown>> | null {
   if (!isRecord(call.result) || !Array.isArray(call.result.result)) return null;
@@ -1216,7 +1133,7 @@ function decodePageRecords(
 }
 
 function decodeCursorRecords(
-  call: CfctlCallResult,
+  call: CfCallResult,
   collectionKey: string,
   validate: (value: Record<string, unknown>) => boolean,
 ): Array<Record<string, unknown>> | null {
@@ -1255,21 +1172,6 @@ function decodeCatchAllRule(value: unknown): RoutingRule | null {
       (Array.isArray(action.value) && action.value.every((entry) => typeof entry === "string")))
   )) return null;
   return rule as RoutingRule;
-}
-
-function resultRecords(value: unknown, nestedKeys: string[] = []): Array<Record<string, unknown>> {
-  if (Array.isArray(value)) return value.filter(isRecord);
-  if (!isRecord(value)) return [];
-  if (Array.isArray(value.result)) return value.result.filter(isRecord);
-  if (isRecord(value.result)) {
-    for (const key of nestedKeys) {
-      if (Array.isArray(value.result[key])) return value.result[key].filter(isRecord);
-    }
-  }
-  for (const key of nestedKeys) {
-    if (Array.isArray(value[key])) return value[key].filter(isRecord);
-  }
-  return [];
 }
 
 function resourceNames(records: Array<Record<string, unknown>>): string[] {

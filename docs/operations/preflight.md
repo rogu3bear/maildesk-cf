@@ -16,7 +16,7 @@ Together, template preflight and `scripts/check-template.sh` verify:
 
 - Bun, Rust, Cargo, and TypeScript tooling are available;
 - required source files exist;
-- the public Maildesk desired-state schema and cfctl v2 handoff validate;
+- the public Maildesk desired-state schema and CLI command inventory validate;
 - `config/policy.example.json` validates through the Rust router;
 - reserved example domains remain present;
 - Worker TypeScript compiles.
@@ -39,9 +39,10 @@ values.
 
 | Variable | Required | Purpose |
 | --- | --- | --- |
-| `CLOUDFLARE_ACCOUNT_ID` | production account option | Cloudflare account target for `cfctl` and Workers |
-| `CFCTL_BIN` | optional | override path to `cfctl`; defaults to `cfctl` |
-| `MAILDESK_CFCTL_PROFILE` | production | explicit account-bound `cfctl` profile; avoids changing shared global profile selection |
+| `CLOUDFLARE_ACCOUNT_ID` | production account option | Cloudflare account target for `cf` and Workers |
+| `CF_BIN` | optional | override path to `cf`; defaults to `cf` |
+| `MAILDESK_CF_PROFILE` | profile mode | named `cf` profile supplied to each read |
+| `MAILDESK_CF_AUTH` | token mode | set to `token` with `CLOUDFLARE_API_TOKEN` injected by the secret manager and no profile |
 | `MAILDESK_DESIRED_STATE_PATH` | optional | desired-state file to read; defaults to local desired state in production |
 | `MAILDESK_OPERATOR_DELIVERY_MODE` | production inbox relay | `inbox_relay` or `web_desk`; must match `operator_delivery.mode` |
 | `MAILDESK_INBOUND_RELAY_MODE` | production inbox relay | must match `operator_delivery.inbound_processing_mode`; `disabled` until the reviewed inbound canary |
@@ -61,16 +62,11 @@ values.
 | `MAILDESK_PROJECT_NAME` | production project option | de-templated project/resource prefix |
 | `MAILDESK_POLICY_PATH` | optional | policy file to validate; defaults to local policy in production |
 
-Production requires a healthy cfctl installation and an explicit
-`MAILDESK_CFCTL_PROFILE`. Preflight checks that exact profile with
-`cfctl auth status <profile> --json` and requires its available credential and
-account to match the desired target. Another globally selected profile cannot
-rescue a failed explicit profile. cfctl owns the credential and passes it to its
-governed adapters; no duplicate `CLOUDFLARE_API_TOKEN` is required in this repo.
-Import and rotate credentials through the public cfctl lifecycle in `AGENTS.md`.
-A failed or locked credential remains a failed preflight: follow cfctl's recovery
-guidance, then retry the same profile. Maildesk never invokes Keychain tooling or
-prompts for passwords itself.
+Production requires the official `cf` executable and one authentication mode.
+The [setup guide](cf-contract.md) describes named profiles and protected token
+injection. Mixed credentials fail. After local checks pass, the CLI must return
+the exact selected account from `cf accounts get`. Fix a failed profile with
+`cf auth create <name>` and repeat the check with the same intended target.
 
 Production mode also requires a project/resource prefix. Set
 `MAILDESK_PROJECT_NAME`, or put `project.name` in the selected desired-state
@@ -121,36 +117,14 @@ Before any Cloudflare mutation, run:
 cargo run --package maildesk-router --bin maildesk-policy-check -- "${MAILDESK_POLICY_PATH:-config/policy.local.json}"
 ```
 
-## Control Plane
-
-Passing production preflight does not mutate Cloudflare. It only proves the
-local checkout is ready for governed cfctl v2 capability resolution and PlanV2.
-
-Cloudflare account writes should still follow:
+## Installed command compatibility
 
 ```bash
-bun run check:cfctl-provisioning -- --desired-state config/desired-state.local.json
-cfctl version --json
-cfctl doctor --json
-cfctl agents doctor --json
-cfctl resolve "read Maildesk current state for config/desired-state.local.json without mutation" --json
+bun run check:cf-provisioning -- --installed --installed-access --desired-state config/desired-state.local.json --json
 ```
 
-After resolution, inspect the selected catalog contract and guide. Bind each
-live call to the exact profile/account and selectors. A mutating `cfctl call`
-creates one PlanV2 operation; it does not cross the write boundary until the
-reviewed operation is separately approved and run.
-
-## Installed capability compatibility
-
-Production preflight runs the same read-contract check used by
-`bun run check:cfctl-provisioning -- --installed --json`. It consumes only
-non-performing `cfctl catalog show` output and checks the capability identity,
-adapter, read effect, response envelope and required target selectors. A missing
-or incompatible capability reports its identifier and blocks preflight. The
-required inventory is shared with the live-evidence collector, including the
-selected Email Routing/sender mode and dark Access/lifecycle reads.
-
-This check establishes neither credentials/permissions nor specialized mutation
-support. Inspect and guide each actual operation before planning. Catalog
-success cannot resolve an Access ownership or provider-state blocker.
+Production preflight checks the same `cf schema` contracts. It rejects a
+missing command or an incompatible method, target or required selector.
+The Access create/update check establishes command availability only.
+Account authority, resource ownership, application attachment, live readback
+and delivery remain separate. See [Cloudflare setup](cf-contract.md).

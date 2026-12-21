@@ -1,12 +1,12 @@
 # Optional mail canary control-plane contract
 
 The application owns the source and closed `mail-canary` Worker artifact.
-cfctl owns the account, deployment, D1 migration, R2/Email binding and scheduled
+cf owns the account, deployment, D1 migration, R2/Email binding and scheduled
 trigger truth. This note does not create or execute operations.
 
-Resolve a bounded intent to deploy a queue-free, HTTP-free scheduled Worker
+Prepare a reviewed request to deploy a queue-free, HTTP-free scheduled Worker
 using `wrangler.mail-canary.toml` (with a private production overlay). Inspect
-the selected catalog capability and guide; pin the profile, account, artifact
+the installed `cf` command schemas and pin the profile, account, artifact
 set digest, existing relay D1 database and immutable policy bucket, verified
 public role sender, recipient, processing declarations and hourly cron.
 
@@ -29,8 +29,8 @@ Required effects and readback:
   after one accepted canary notification and a fresh coverage stamp, configure
   its `30 * * * *` trigger, then read back one external ping. A missed ping is the monitor's alert.
 
-Every write retains its own hash-bound call/show/approval/run/status/readback
-lifecycle. A catalog gap requires a source-owner cfctl extension or its exact
-governed next action; it never authorizes raw HTTP or direct Wrangler mutation.
+Review the bounded request and dry run where available. Require preflight,
+authorization and exact resource readback. A missing CLI operation blocks that
+step. Preserve the prior state and avoid direct HTTP or Wrangler mutation.
 Rollback disables this canary's mode and removes only its named cron through
 new reviewed operations. Preserve the audit and notification-attempt state.

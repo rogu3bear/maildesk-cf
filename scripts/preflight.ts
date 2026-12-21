@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { inheritedBuildStdio } from "./inherited-build-stdio";
 import { exportObservation } from "./source-files";
 import { loadEnvFile } from "./env-file";
-import { cfctlAccountTarget, cfctlExecutable, managedProfileHealthy } from "./cfctl-profile-contract";
+import { cfExecutable, cfProfile, checkedAccount, cfError } from "./cf-profile-contract";
 import { canonicalWorkerConfigFailure, isRepositoryRelativePath } from "./wrangler-config";
 import {
   isSenderMode,
@@ -75,7 +75,7 @@ const mode: Mode = args.has("--mode")
 checkCommand("bun", ["--version"], true);
 checkCommand("cargo", ["--version"], true);
 checkCommand("rustc", ["--version"], true);
-checkCommand(process.env.CFCTL_BIN ?? "cfctl", ["--help"], mode === "production");
+
 
 checkFile("Cargo.toml");
 checkFile("wrangler.toml");
@@ -110,13 +110,12 @@ checkFile(policyPath);
 checkPolicy(policyPath);
 
 if (mode === "production") {
-  const cfctlDoctor = readCfctlDoctor();
-  checkCfctlDoctor(cfctlDoctor);
-  const compatibility = spawnSync("bun", ["run", "scripts/check-cfctl-provisioning.ts", "--installed", "--desired-state", desiredStatePath, "--json"], {
+  const bin = cfExecutable(argValue("--cf"));
+  const compatibility = spawnSync("bun", ["run", "scripts/check-cf-provisioning.ts", "--installed", "--installed-access", "--cf", bin, "--desired-state", desiredStatePath, "--json"], {
     cwd: root, env: process.env, encoding: "utf8", timeout: 60_000, stdio: inheritedBuildStdio(),
   });
   if (compatibility.status !== 0) failures.push(
-    `installed cfctl read contract is incompatible: ${compatibility.stderr.trim() || "run bun run check:cfctl-provisioning -- --installed"}`,
+    `installed cf read contract is incompatible: ${compatibility.stderr.trim() || "run bun run check:cf-provisioning -- --installed"}`,
   );
   checkCloudflareAccountTarget(desiredState);
   checkProjectName(desiredState);
@@ -125,6 +124,10 @@ if (mode === "production") {
   checkOutboundEnv(desiredState, productionWorkerConfigs);
   checkOperatorDeliveryEnv(desiredState, productionWorkerConfigs);
   checkWranglerPlaceholders(productionWorkerConfigs);
+  if (!failures.length) {
+    try { checkedAccount(bin, cfProfile(argValue("--profile")), desiredState?.project); }
+    catch (error) { failures.push(`${cfError(error)}: check MAILDESK_CF_PROFILE and CLOUDFLARE_ACCOUNT_ID with cf accounts get`); }
+  }
 } else {
   checkTemplateExamples();
 }
@@ -238,10 +241,6 @@ function checkCloudflareAccountTarget(
   );
 }
 
-function checkCfctlDoctor(cfctlDoctor: CfctlDoctorSummary | null) {
-  if (cfctlDoctor?.healthy) return;
-  failures.push("cfctl must report a healthy runtime and an available MAILDESK_CFCTL_PROFILE bound to the desired Cloudflare account; inspect cfctl auth status <profile> --json and follow its recovery guidance");
-}
 
 function checkDesiredSenderMode(desiredState: DesiredState | null) {
   const mode = desiredState?.sender?.mode;
@@ -538,18 +537,6 @@ function checkTemplateExamples() {
   }
 }
 
-function readCfctlDoctor(): CfctlDoctorSummary | null {
-  const command = cfctlExecutable();
-  const profile = process.env.MAILDESK_CFCTL_PROFILE?.trim();
-  const account = cfctlAccountTarget(desiredState?.project);
-  if (!profile || !isUsableValue(profile) || typeof account !== "string") return { healthy: false };
-  const invoke = (args: string[]): unknown => {
-    const result = spawnSync(command, [...args, "--json"], { cwd: root, encoding: "utf8", env: process.env, stdio: inheritedBuildStdio() });
-    if (result.status !== 0) return null;
-    try { return JSON.parse(result.stdout); } catch { return null; }
-  };
-  return { healthy: managedProfileHealthy(invoke(["doctor"]), invoke(["auth", "status", profile]), profile, account.trim()) };
-}
 
 function stringValue(value: unknown): string | null {
   return typeof value === "string" ? value.trim() : null;
@@ -572,9 +559,6 @@ function isExplicitSenderDomainList(value: string): boolean {
   return domains.length > 0 && domains.every((domain) => domainPattern.test(domain));
 }
 
-interface CfctlDoctorSummary {
-  healthy: boolean;
-}
 
 }
 

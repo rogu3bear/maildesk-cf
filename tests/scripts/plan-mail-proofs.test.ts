@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawnSync, planManifestItem } from "./cf-fixture";
 
 const root = resolve(import.meta.dir, "../..");
 
@@ -78,7 +78,7 @@ describe("mail proof planner", () => {
     expect(plan.actions.every((action) => action.description.includes("config/desired-state.local.json"))).toBe(true);
   });
 
-  test("includes cfctl sender-domain repair commands for real domains", () => {
+  test("includes cf sender-domain repair commands for real domains", () => {
     const dir = mkdtempSync(join(tmpdir(), "maildesk-plan-"));
     const receiptPath = join(dir, "receipt.json");
     const policyPath = join(dir, "policy.json");
@@ -163,20 +163,20 @@ describe("mail proof planner", () => {
       kind: "blocked",
       blocked_by: "sender_domain_not_verified",
       plan_request: {
-        schema_version: 2,
-        capability_id: "email-sending-subdomains-create-sending-subdomain",
+        schema_version: 3,
+        capability_id: "email-sending subdomains create",
         target: {
           zone_name: "tenant.example.com",
           sending_subdomain_name: "tenant.example.com",
         },
         profile_binding: "explicit",
         account_binding: "profile_account",
-        zone_binding: { capability_id: "zones-get", exact_name: "tenant.example.com" },
+        zone_binding: { capability_id: "zones list", exact_name: "tenant.example.com" },
         body: { name: "tenant.example.com" },
       },
       verify_request: {
-        schema_version: 2,
-        capability_id: "email-sending-subdomains-list-sending-subdomains",
+        schema_version: 3,
+        capability_id: "email-sending subdomains list",
         target: {
           zone_name: "tenant.example.com",
           sending_subdomain_name: "tenant.example.com",
@@ -369,7 +369,7 @@ describe("mail proof planner", () => {
     const required = run(["--require-plan-ready"]);
     expect(required.status).toBe(1);
     expect(JSON.parse(required.stdout).summary).toMatchObject(plan.summary);
-    expect(required.stderr).toContain("sender-domain PlanV2 operations are not ready");
+    expect(required.stderr).toContain("sender-domain reviewed previews are not ready");
 
     const missingValue = spawnSync(
       "bun",
@@ -402,7 +402,7 @@ describe("mail proof planner", () => {
     expect(directory.stdout).toBe("");
   });
 
-  test("fills the exact PlanV2 lifecycle from a prepared plan manifest", () => {
+  test("fills the exact CLI review commands from a prepared plan manifest", () => {
     const dir = mkdtempSync(join(tmpdir(), "maildesk-plan-"));
     const receiptPath = join(dir, "receipt.json");
     const policyPath = join(dir, "policy.json");
@@ -459,19 +459,7 @@ describe("mail proof planner", () => {
       `${JSON.stringify(
         {
           items: [
-            {
-              schema_version: 2,
-              ok: true,
-              performed: false,
-              capability_id: "email-sending-subdomains-create-sending-subdomain",
-              profile_id: "profile-example",
-              account_id: "account-example",
-              zone_id: "zone-example",
-              target: "tenant.example.com",
-              operation_id: "20260701T000000Z-00000-tenant",
-              plan_content_hash: "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-              evidence_hashes: ["sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],
-            },
+            planManifestItem("tenant.example.com"),
           ],
         },
         null,
@@ -512,13 +500,8 @@ describe("mail proof planner", () => {
     expect(plan.actions[0]).toMatchObject({
       kind: "blocked",
       blocked_by: "sender_domain_not_verified",
-      operation_id: "20260701T000000Z-00000-tenant",
-      lifecycle: {
-        show: ["cfctl", "plans", "show", "20260701T000000Z-00000-tenant", "--json"],
-        approve: ["cfctl", "plans", "approve", "20260701T000000Z-00000-tenant", "--yes", "--json"],
-        run: ["cfctl", "plans", "run", "20260701T000000Z-00000-tenant", "--json"],
-        status: ["cfctl", "plans", "status", "20260701T000000Z-00000-tenant", "--json"],
-      },
+      operation_id: planManifestItem("tenant.example.com").operation_id,
+      lifecycle: { readback: ["cf", "email-sending", "subdomains", "list", "--zone", "tenant.example.com"] },
     });
   });
 
@@ -579,19 +562,7 @@ describe("mail proof planner", () => {
       `${JSON.stringify(
         {
           items: [
-            {
-              schema_version: 2,
-              ok: true,
-              performed: false,
-              capability_id: "email-sending-subdomains-create-sending-subdomain",
-              profile_id: "profile-example",
-              account_id: "account-example",
-              zone_id: "zone-example",
-              target: "mail.tenant.example.com",
-              operation_id: "20260701T000000Z-00000-subdomain",
-              plan_content_hash: "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-              evidence_hashes: ["sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],
-            },
+            planManifestItem("mail.tenant.example.com"),
           ],
         },
         null,
@@ -627,14 +598,12 @@ describe("mail proof planner", () => {
       }>;
     };
     expect(plan.actions[0]).toMatchObject({
-      operation_id: "20260701T000000Z-00000-subdomain",
-      lifecycle: {
-        run: ["cfctl", "plans", "run", "20260701T000000Z-00000-subdomain", "--json"],
-      },
+      operation_id: planManifestItem("mail.tenant.example.com").operation_id,
+      lifecycle: { readback: ["cf", "email-sending", "subdomains", "list", "--zone", "mail.tenant.example.com"] },
     });
   });
 
-  test("require plan ready fails when sender-domain blockers lack exact PlanV2 operations", () => {
+  test("require plan ready fails when sender-domain blockers lack exact reviewed previews", () => {
     const dir = mkdtempSync(join(tmpdir(), "maildesk-plan-"));
     const receiptPath = join(dir, "receipt.json");
     const policyPath = join(dir, "policy.json");
@@ -690,7 +659,7 @@ describe("mail proof planner", () => {
       manifestPath,
       `${JSON.stringify({
         items: [{
-          capability_id: "email-sending-subdomains-create-sending-subdomain",
+          capability_id: "email-sending subdomains create",
           profile_id: "profile-example",
           account_id: "account-example",
           zone_id: "zone-example",
@@ -736,7 +705,7 @@ describe("mail proof planner", () => {
       sender_domain_plan_ready_count: 0,
       sender_domain_plan_missing_count: 1,
     });
-    expect(result.stderr).toContain("sender-domain PlanV2 operations are not ready");
+    expect(result.stderr).toContain("sender-domain reviewed previews are not ready");
   });
 });
 

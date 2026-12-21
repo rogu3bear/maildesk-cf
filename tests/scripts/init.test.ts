@@ -15,10 +15,10 @@ import { spawnSync } from "node:child_process";
 
 const root = resolve(import.meta.dir, "../..");
 const stableContracts = [
-  "ops/cfctl/maildesk-cf.desired-state.schema.json",
-  ".cfctl/operations/d1-migrations.toml",
-  ".cfctl/operations/d1-policy-projections.toml",
-  ".cfctl/operations/d1-evidence.toml",
+  "ops/cloudflare/maildesk-cf.desired-state.schema.json",
+  "ops/cloudflare/d1-migrations.toml",
+  "ops/cloudflare/d1-policy-projections.toml",
+  "ops/cloudflare/d1-evidence.toml",
 ];
 const requiredTargets = [
   ".env.example",
@@ -30,11 +30,11 @@ const requiredTargets = [
   "docs/architecture/runtime-contract.md",
   "docs/architecture/rust-router-contract.md",
   "docs/architecture/template-standard.md",
-  "docs/operations/cfctl-contract.md",
+  "docs/operations/cf-contract.md",
   "docs/operations/getting-started.md",
   "docs/operations/preflight.md",
   "docs/roadmap.md",
-  "ops/cfctl/maildesk-cf.surface.md",
+  "ops/cloudflare/maildesk-cf.surface.md",
   "package.json",
   "workers/mail-api/src/index.ts",
   "workers/mail-router/src/index.ts",
@@ -67,7 +67,7 @@ test.each(["acme-maildesk", "a", "a".repeat(48)])("template initializer preserve
       copyFileSync(resolve(root, target), resolve(fixture, target));
     }
 
-    const schemaPath = "ops/cfctl/maildesk-cf.desired-state.schema.json";
+    const schemaPath = "ops/cloudflare/maildesk-cf.desired-state.schema.json";
     for (const contract of stableContracts) {
       mkdirSync(dirname(resolve(fixture, contract)), { recursive: true });
       copyFileSync(resolve(root, contract), resolve(fixture, contract));
@@ -84,16 +84,16 @@ test.each(["acme-maildesk", "a", "a".repeat(48)])("template initializer preserve
     expect(desired.project.name).toBe(projectName);
     expect(readFileSync(resolve(fixture, "wrangler.mail-router.toml"), "utf8"))
       .toContain(`name = "${projectName}-router"`);
-    for (const target of ["docs/operations/cfctl-contract.md", "ops/cfctl/maildesk-cf.surface.md"]) {
+    for (const target of ["docs/operations/cf-contract.md", "ops/cloudflare/maildesk-cf.surface.md"]) {
       const content = readFileSync(resolve(fixture, target), "utf8");
-      const references = [...content.matchAll(/`(ops\/cfctl\/[^`]+schema\.json)`/g)];
+      const references = [...content.matchAll(/`(ops\/cloudflare\/[^`]+schema\.json)`/g)];
       expect(references.length).toBeGreaterThan(0);
       for (const [, reference] of references) {
         expect(readFileSync(resolve(fixture, reference!), "utf8")).toBeTruthy();
       }
       expect(content).toContain(schemaPath);
     }
-    expect(readFileSync(resolve(fixture, "docs/operations/cfctl-contract.md"), "utf8"))
+    expect(readFileSync(resolve(fixture, "docs/operations/cf-contract.md"), "utf8"))
       .toContain("maildesk-cf.d1-preview-migrations-apply");
   } finally {
     rmSync(fixture, { recursive: true, force: true });

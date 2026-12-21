@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
-export type CfctlReadbackMode = "canary" | "full_desired_state";
-export type CfctlAcceptanceProfile = "inventory_v1" | "dark_acceptance_v1";
+export type CfReadbackMode = "canary" | "full_desired_state";
+export type CfAcceptanceProfile = "inventory_v1" | "dark_acceptance_v1";
 
 export const DARK_ACCEPTANCE_SURFACES = [
   "access_application",
@@ -16,15 +16,16 @@ export const DARK_ACCEPTANCE_SURFACES = [
 ] as const;
 
 export const DARK_ACCEPTANCE_CAPABILITY_IDS = [
-  "access-applications-get-an-access-application",
-  "access-policies-list-access-app-policies",
-  "access-policies-get-an-access-policy",
-  "r2-get-bucket-lifecycle-configuration",
+  "zero-trust access applications list",
+  "zero-trust access applications get",
+  "zero-trust access policies list",
+  "zero-trust access policies get",
+  "r2 buckets lifecycle get",
 ] as const;
 
 export type DarkAcceptanceSurface = typeof DARK_ACCEPTANCE_SURFACES[number];
 
-export interface CfctlCoverageBlocker {
+export interface CfCoverageBlocker {
   code:
     | "PARTIAL_DESIRED_SCOPE"
     | "ACCEPTANCE_PROFILE_INVENTORY_ONLY"
@@ -43,9 +44,9 @@ export interface AccessIdentityContinuityProof {
   policy_readback_policy_id: string;
 }
 
-export interface CfctlReadbackCoverage {
-  mode: CfctlReadbackMode;
-  profile: CfctlAcceptanceProfile;
+export interface CfReadbackCoverage {
+  mode: CfReadbackMode;
+  profile: CfAcceptanceProfile;
   desired_state_sha256: string;
   scope_manifest_sha256?: string;
   expected_domain_count: number;
@@ -64,15 +65,15 @@ export interface CfctlReadbackCoverage {
   desired_scope_complete: boolean;
   acceptance_complete: boolean;
   access_identity_continuity?: AccessIdentityContinuityProof;
-  blockers: CfctlCoverageBlocker[];
+  blockers: CfCoverageBlocker[];
 }
 
-export interface CfctlReadbackAuthority {
+export interface CfReadbackAuthority {
   required?: boolean;
   attempted?: boolean;
   transaction_complete?: boolean;
   complete?: boolean;
-  coverage?: CfctlReadbackCoverage;
+  coverage?: CfReadbackCoverage;
 }
 
 export function coverageDomainSha256(domain: string): string {
@@ -80,7 +81,7 @@ export function coverageDomainSha256(domain: string): string {
 }
 
 export function domainSelectedByCoverage(
-  coverage: CfctlReadbackCoverage | undefined,
+  coverage: CfReadbackCoverage | undefined,
   domain: string,
   expectedDesiredStateSha256: string,
   expectedDomains: string[],
@@ -91,7 +92,7 @@ export function domainSelectedByCoverage(
 }
 
 export function validReadbackCoverage(
-  coverage: CfctlReadbackCoverage | undefined,
+  coverage: CfReadbackCoverage | undefined,
   expectedDesiredStateSha256: string,
   expectedDomains: string[],
 ): boolean {
@@ -172,7 +173,7 @@ export function validReadbackCoverage(
 }
 
 export function readbackAuthorizesReadiness(
-  readback: CfctlReadbackAuthority | undefined,
+  readback: CfReadbackAuthority | undefined,
   expectedDesiredStateSha256: string,
   expectedDomains: string[],
 ): boolean {
@@ -209,7 +210,7 @@ function validAccessIdentityContinuity(
     proof.retained_policy_id === proof.policy_readback_policy_id;
 }
 
-function validAcceptanceSurfaces(coverage: CfctlReadbackCoverage): boolean {
+function validAcceptanceSurfaces(coverage: CfReadbackCoverage): boolean {
   const allowed = new Set<string>(DARK_ACCEPTANCE_SURFACES);
   for (const values of [
     coverage.required_acceptance_surfaces,
@@ -237,9 +238,9 @@ function validAcceptanceSurfaces(coverage: CfctlReadbackCoverage): boolean {
     );
 }
 
-function validBlocker(blocker: unknown): blocker is CfctlCoverageBlocker {
+function validBlocker(blocker: unknown): blocker is CfCoverageBlocker {
   if (!blocker || typeof blocker !== "object") return false;
-  const value = blocker as Partial<CfctlCoverageBlocker>;
+  const value = blocker as Partial<CfCoverageBlocker>;
   return [
     "PARTIAL_DESIRED_SCOPE",
     "ACCEPTANCE_PROFILE_INVENTORY_ONLY",

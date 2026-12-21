@@ -6,7 +6,7 @@
 
 **Avatar:** a founder-operator or platform engineer who needs domain-consistent inbound routing and replies without handing product truth to a personal mailbox or trusting undocumented dashboard state.
 
-**USP:** A Cloudflare-native mail desk where Rust policy decides the route, operators see the identity story, and cfctl proves the infrastructure state.
+**USP:** A Cloudflare-native mail desk where Rust policy decides the route, operators see the identity story, and the Cloudflare CLI checks deployed resources.
 
 **Primary goal:** Open the desk.
 

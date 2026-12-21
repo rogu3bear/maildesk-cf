@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import {
   type AccessIdentityContinuityProof,
-  type CfctlReadbackAuthority,
+  type CfReadbackAuthority,
   DARK_ACCEPTANCE_CAPABILITY_IDS,
   DARK_ACCEPTANCE_SURFACES,
   coverageDomainSha256,
@@ -74,9 +74,9 @@ describe("maildesk verifier", () => {
     const missingExactPolicyRead = authoritativeReadback(desiredPath, domains);
     if (!missingExactPolicyRead.coverage) throw new Error("authoritative fixture lacks coverage");
     missingExactPolicyRead.coverage.required_capability_ids = missingExactPolicyRead.coverage.required_capability_ids
-      .filter((capability) => capability !== "access-policies-get-an-access-policy");
+      .filter((capability) => capability !== "zero-trust access policies get");
     missingExactPolicyRead.coverage.successful_capability_ids = missingExactPolicyRead.coverage.successful_capability_ids
-      .filter((capability) => capability !== "access-policies-get-an-access-policy");
+      .filter((capability) => capability !== "zero-trust access policies get");
     expect(readbackAuthorizesReadiness(missingExactPolicyRead, expectedDesiredStateSha256, domains)).toBe(false);
   });
 
@@ -112,7 +112,7 @@ describe("maildesk verifier", () => {
     });
     writeJson(evidencePath, {
       generated_at: "2026-08-18T00:00:00.000Z",
-      cfctl_readback: {
+      cf_readback: {
         required: true,
         attempted: true,
         transaction_complete: true,
@@ -186,7 +186,7 @@ describe("maildesk verifier", () => {
     const readback = canaryReadback(desiredPath, domains, [selectedDomain]);
     writeJson(baselineEvidencePath, {
       generated_at: "2026-08-18T00:00:00.000Z",
-      cfctl_readback: readback,
+      cf_readback: readback,
     });
     writeJson(taintedEvidencePath, {
       generated_at: "2026-08-18T00:00:00.000Z",
@@ -224,7 +224,7 @@ describe("maildesk verifier", () => {
           provider_message_id: "unselected-outbound",
         },
       },
-      cfctl_maildesk: {
+      cf_maildesk: {
         domains: {
           [unselectedDomain]: {
             email_routing: "ok",
@@ -234,7 +234,7 @@ describe("maildesk verifier", () => {
         },
         sender_domains: { [unselectedDomain]: "ok" },
       },
-      cfctl_readback: readback,
+      cf_readback: readback,
     });
 
     const verify = (evidencePath: string) => spawnSync(
@@ -337,7 +337,7 @@ describe("maildesk verifier", () => {
     writeJson(evidencePath, {
       generated_at: "2026-07-01T00:00:00.000Z",
       r2_policy_sha256: fileSha256(resolve(root, "config/policy.example.json")),
-      cfctl_maildesk: {
+      cf_maildesk: {
         storage: { r2_policy_bucket: "ok" },
       },
     });
@@ -368,13 +368,13 @@ describe("maildesk verifier", () => {
     expect(receipt.rows.every((row) => row.r2_policy === "not_checked")).toBe(true);
   });
 
-  test("partial D1 evidence cannot satisfy live evidence when governed cfctl readback is incomplete", () => {
+  test("partial D1 evidence cannot satisfy live evidence when governed cf readback is incomplete", () => {
     const dir = mkdtempSync(join(tmpdir(), "maildesk-verify-incomplete-readback-"));
     const evidencePath = join(dir, "evidence.json");
     writeJson(evidencePath, {
       generated_at: "2026-08-17T00:00:00.000Z",
       d1: { tables: ["runtime_state"] },
-      cfctl_readback: {
+      cf_readback: {
         required: true,
         attempted: true,
         complete: false,
@@ -382,12 +382,12 @@ describe("maildesk verifier", () => {
         account_id: "account-example",
         receipts: [
           {
-            capability_id: "zones-get",
+            capability_id: "zones list",
             ok: false,
             performed: true,
             verification_state: "failed",
             evidence_hashes: [],
-            error_code: "CFCTL_LIVE_UNAUTHORIZED",
+            error_code: "CF_LIVE_UNAUTHORIZED",
           },
         ],
       },
@@ -649,13 +649,13 @@ describe("maildesk verifier", () => {
     });
     writeJson(evidencePath, {
       generated_at: "2026-07-01T00:00:00.000Z",
-      cfctl_readback: {
+      cf_readback: {
         required: true,
         attempted: true,
         complete: true,
       },
       active_policy: activePolicyEvidence(policyPath, desiredPath),
-      cfctl_maildesk: {
+      cf_maildesk: {
         edge_ready: true,
         mail_ready: false,
         domains: {
@@ -776,9 +776,9 @@ describe("maildesk verifier", () => {
     });
     writeJson(evidencePath, {
       generated_at: "2026-07-01T00:00:00.000Z",
-      cfctl_readback: authoritativeReadback(desiredPath, ["tenant.example.com"]),
+      cf_readback: authoritativeReadback(desiredPath, ["tenant.example.com"]),
       active_policy: activePolicyEvidence(policyPath, desiredPath),
-      cfctl_maildesk: {
+      cf_maildesk: {
         edge_ready: true,
         mail_ready: true,
         domains: {
@@ -860,9 +860,9 @@ describe("maildesk verifier", () => {
     expect(receipt.rows[0]?.outbound_proof).toBe("ok");
 
     const inventoryEvidence = JSON.parse(readFileSync(evidencePath, "utf8")) as {
-      cfctl_readback: CfctlReadbackAuthority;
+      cf_readback: CfReadbackAuthority;
     };
-    inventoryEvidence.cfctl_readback = inventoryReadback(desiredPath, ["tenant.example.com"]);
+    inventoryEvidence.cf_readback = inventoryReadback(desiredPath, ["tenant.example.com"]);
     writeJson(evidencePath, inventoryEvidence);
     const requireLive = spawnSync(
       "bun",
@@ -931,9 +931,9 @@ describe("maildesk verifier", () => {
     });
     writeJson(evidencePath, {
       generated_at: "2026-07-01T00:00:00.000Z",
-      cfctl_readback: authoritativeReadback(desiredPath, ["tenant.example.com"]),
+      cf_readback: authoritativeReadback(desiredPath, ["tenant.example.com"]),
       active_policy: activePolicyEvidence(policyPath, desiredPath),
-      cfctl_maildesk: {
+      cf_maildesk: {
         edge_ready: true,
         mail_ready: true,
         domains: {
@@ -1051,12 +1051,12 @@ function activePolicyEvidence(policyPath: string, desiredPath: string) {
   };
 }
 
-function authoritativeReadback(desiredPath: string, domains: string[]): CfctlReadbackAuthority {
+function authoritativeReadback(desiredPath: string, domains: string[]): CfReadbackAuthority {
   const desiredStateSha256 = fileSha256(desiredPath);
   const domainHashes = domains.map(coverageDomainSha256).sort();
   const capabilities = [...DARK_ACCEPTANCE_CAPABILITY_IDS].sort();
   const surfaces = [...DARK_ACCEPTANCE_SURFACES];
-  const readback: CfctlReadbackAuthority = {
+  const readback: CfReadbackAuthority = {
     required: true,
     attempted: true,
     transaction_complete: true,
@@ -1095,7 +1095,7 @@ function authoritativeReadback(desiredPath: string, domains: string[]): CfctlRea
   return readback;
 }
 
-function accessIdentityProof(readback: CfctlReadbackAuthority): AccessIdentityContinuityProof {
+function accessIdentityProof(readback: CfReadbackAuthority): AccessIdentityContinuityProof {
   if (!readback.coverage) throw new Error("authoritative fixture lacks coverage");
   const proof = readback.coverage.access_identity_continuity;
   if (!proof) {
@@ -1104,7 +1104,7 @@ function accessIdentityProof(readback: CfctlReadbackAuthority): AccessIdentityCo
   return proof;
 }
 
-function inventoryReadback(desiredPath: string, domains: string[]): CfctlReadbackAuthority {
+function inventoryReadback(desiredPath: string, domains: string[]): CfReadbackAuthority {
   const desiredStateSha256 = fileSha256(desiredPath);
   const domainHashes = domains.map(coverageDomainSha256).sort();
   return {
@@ -1140,7 +1140,7 @@ function canaryReadback(
   desiredPath: string,
   domains: string[],
   selectedDomains: string[],
-): CfctlReadbackAuthority {
+): CfReadbackAuthority {
   const selectedHashes = selectedDomains.map(coverageDomainSha256).sort();
   return {
     required: true,
