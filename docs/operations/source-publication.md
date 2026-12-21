@@ -24,6 +24,12 @@ exit, no unknown process generations, and observed natural reservation release.
 An unproved settlement remains held and cannot issue a qualifying lifecycle
 record. No enclosing-lifetime marker substitutes for genuine admission.
 
+A later Disk Guard admission can remove a released reservation record before
+the final poll. In that case the observer must have already seen the lock held
+on the exact open descriptor. It must then observe zero remaining links and
+acquire the lock on that same inode. A replacement path or a missing record
+without that history remains a hold. The observer records the unlink separately.
+
 Native settlement records population coverage, independent known-birth reads,
 and exact reservation observations separately. A population or registration
 error does not suppress lease polling. Current unknown process scope is recorded

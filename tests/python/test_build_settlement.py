@@ -253,7 +253,7 @@ class IndependentObservationTests(unittest.TestCase):
         self.assertEqual(result["errors"], ["population denied"])
         self.assertEqual(result["status"], "CACHE_RETAINED_SETTLEMENT_UNPROVED")
 
-    def binding_case(self, *, initially_held):
+    def binding_case(self, *, initially_held, release="unlock"):
         with tempfile.TemporaryDirectory(prefix="maildesk-binding-fixture-") as directory:
             output = Path(directory).resolve()
             reservation = output / "reservation-fixture.json"
@@ -274,7 +274,13 @@ class IndependentObservationTests(unittest.TestCase):
                 nonlocal scans
                 scans += 1
                 if scans == 2 and initially_held:
+                    if release == "locked_unlink":
+                        reservation.unlink()
                     fcntl.flock(held, fcntl.LOCK_UN)
+                    if release == "unlink":
+                        reservation.unlink()
+                    elif release == "replace":
+                        reservation.unlink(); reservation.write_text('{"id":"fixture"}')
                 raise RuntimeError("population denied")
             native = types.SimpleNamespace(get=mock.Mock(return_value=root), table=denied_population,
                                            binding=reader_binding)
@@ -297,6 +303,10 @@ class IndependentObservationTests(unittest.TestCase):
                 held.close()
             self.assertFalse(result["launch_acknowledged"])
             self.assertFalse((output / "launch-acknowledgement.json").exists())
+            if release == "replace":
+                self.assertIn("Reservation namespace drift; never infer natural release", result["errors"])
+                return result
+            self.assertNotIn("Reservation namespace drift; never infer natural release", result["errors"])
             self.assertIs(result["exact_reservation_released"], True)
             self.assertEqual(result["known_birth_observations"][0]["state"], "alive")
             self.assertEqual(result["status"], "CACHE_RETAINED_SETTLEMENT_UNPROVED")
@@ -312,6 +322,17 @@ class IndependentObservationTests(unittest.TestCase):
         result = self.binding_case(initially_held=True)
         self.assertTrue(result["reservation_observations"]["held_lock_observed"])
         self.assertTrue(result["reservation_observations"]["natural_release_lock_observed"])
+
+    def test_released_and_unlinked_record_is_natural_release_not_drift(self):
+        for mode in ("unlink", "locked_unlink"):
+            with self.subTest(mode=mode):
+                result = self.binding_case(initially_held=True, release=mode)
+                self.assertTrue(result["reservation_observations"]["natural_release_lock_observed"])
+                self.assertTrue(result["reservation_observations"]["released_record_unlinked_observed"])
+
+    def test_replaced_reservation_record_remains_drift(self):
+        result = self.binding_case(initially_held=True, release="replace")
+        self.assertFalse(result["reservation_observations"].get("released_record_unlinked_observed", False))
 
 
 @unittest.skipUnless(sys.platform == "darwin", "Native settlement requires its qualified Darwin identity reader")

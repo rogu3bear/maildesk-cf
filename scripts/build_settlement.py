@@ -412,7 +412,18 @@ def run(argv, *, cwd, env, output, read_record, timeout=30):
     def lease():
         if not prepare_binding():
             return None
-        value = reservation.stat(follow_symlinks=False)
+        try:
+            value = reservation.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            # Another admission can reap an expired record under an exclusive lock.
+            # Keep observing the original descriptor through that short lock.
+            if os.fstat(fd).st_nlink != 0 or not evidence.get("held_lock_observed"):
+                raise RuntimeError("Reservation namespace drift; never infer natural release")
+            if not released(fd):
+                return None
+            evidence["natural_release_lock_observed"] = True
+            evidence["released_record_unlinked_observed"] = True
+            return True
         if [value.st_dev, value.st_ino] != binding["capability"]["descriptors"][0]:
             raise RuntimeError("Reservation namespace drift; never infer natural release")
         value = released(fd)
