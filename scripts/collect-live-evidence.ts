@@ -1228,16 +1228,24 @@ function validSenderDomainRecord(value: Record<string, unknown>): boolean {
     Boolean(stringField(value, ["status", "dns_status"]));
 }
 
+// Current cf exposes script and dead_letter_queue at the top level.
+// Older records can carry aliases. Conflicting identities are malformed.
+function consumerField(primary: unknown, alternate: unknown): string | undefined {
+  const value = primary === undefined ? alternate : primary;
+  return typeof value === "string" && value.length > 0 &&
+    (alternate === undefined || alternate === value) ? value : undefined;
+}
+
 function validQueueConsumerRecord(value: Record<string, unknown>): boolean {
   if (
     typeof value.type !== "string" ||
-    typeof value.script_name !== "string" ||
+    !consumerField(value.script, value.script_name) ||
     !isRecord(value.settings)
   ) return false;
   const settings = value.settings;
   return ["batch_size", "max_concurrency", "max_retries"].every((field) =>
     typeof settings[field] === "number" && Number.isInteger(settings[field])
-  ) && typeof settings.dead_letter_queue === "string";
+  ) && Boolean(consumerField(value.dead_letter_queue, settings.dead_letter_queue));
 }
 
 function queueConsumerMatches(
@@ -1247,13 +1255,13 @@ function queueConsumerMatches(
 ): boolean {
   if (!isRecord(value.settings)) return false;
   const expectedDlqId = queueIds.get(expected.dead_letter_queue);
+  const dlq = consumerField(value.dead_letter_queue, value.settings.dead_letter_queue);
   return value.type === "worker" &&
-    value.script_name === expected.script_name &&
+    consumerField(value.script, value.script_name) === expected.script_name &&
     value.settings.batch_size === expected.batch_size &&
     value.settings.max_concurrency === expected.max_concurrency &&
     value.settings.max_retries === expected.max_retries &&
-    (value.settings.dead_letter_queue === expected.dead_letter_queue ||
-      value.settings.dead_letter_queue === expectedDlqId);
+    (dlq === expected.dead_letter_queue || (expectedDlqId !== undefined && dlq === expectedDlqId));
 }
 
 function decodeWorkerBindings(value: unknown): Array<Record<string, unknown>> | null {
@@ -1277,14 +1285,19 @@ function workerBindingsMatch(
   return expected.every((expectedBinding) => actual.some((binding) => {
     if (binding.name !== expectedBinding.name || binding.type !== expectedBinding.type) return false;
     if (expectedBinding.type === "d1") {
-      return binding.id === d1Ids.get(expectedBinding.resource ?? "");
+      const id = d1Ids.get(expectedBinding.resource ?? "");
+      return Boolean(id) && (binding.id ?? binding.database_id) === id &&
+        (binding.database_id === undefined || binding.database_id === id);
     }
     if (expectedBinding.type === "r2_bucket") {
       return binding.bucket_name === expectedBinding.resource;
     }
     if (expectedBinding.type === "queue") {
-      return binding.queue_name === expectedBinding.resource ||
-        binding.queue_id === queueIds.get(expectedBinding.resource ?? "");
+      const name = expectedBinding.resource;
+      const id = name && queueIds.get(name);
+      return Boolean(name && id) && (binding.queue_name !== undefined || binding.queue_id !== undefined) &&
+        (binding.queue_name === undefined || binding.queue_name === name) &&
+        (binding.queue_id === undefined || binding.queue_id === id);
     }
     return true;
   }));

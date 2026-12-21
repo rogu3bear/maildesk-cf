@@ -3,8 +3,8 @@
 #
 # CI for maildesk-cf is LOCAL ONLY (no GitHub Actions). Run before pushing:
 #   bun run ci
-# The pre-push hook (.githooks/pre-push) runs this automatically once you set
-#   git config core.hooksPath .githooks
+# The global hook chain delegates publication proof verification to
+# .githooks/pre-push. See docs/operations/source-publication.md.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

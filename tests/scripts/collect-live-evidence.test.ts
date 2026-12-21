@@ -260,6 +260,7 @@ printf '%s\n' '${JSON.stringify({ snapshot_captured_at: "2026-08-18T00:03:00.000
     expect(receipt.cf_readback).toMatchObject({complete:false,transaction_complete:true,
       coverage:{acceptance_complete:false,desired_scope_complete:true}});
     expect(receipt.cf_maildesk).toMatchObject({edge_ready:false, mail_ready:false, policy_object_digest:"unavailable_metadata_only"});
+    expect(receipt.cf_maildesk.storage.queue).toBe("ok");
     expect(receipt.d1.audit_event_counts.inbound_email_accepted).toBe(0);
     expect(receipt.cf_maildesk.worker_deployments.relay_router.artifact_bytes_verified).toBe(false);
     for (const key of ["inbound_proofs","outbound_proofs","active_policy"]) expect(receipt[key]).toBeUndefined();
@@ -275,7 +276,9 @@ printf '%s\n' '${JSON.stringify({ snapshot_captured_at: "2026-08-18T00:03:00.000
     const dir = mkdtempSync(join(tmpdir(),"maildesk-dark-"));
     const fixture = createCoverageFixture(dir);
     writeJson(fixture.desiredPath, JSON.parse(readFileSync(resolve(root,"config/desired-state.example.json"),"utf8")));
-    const {result, out} = runCoverageCollection(fixture,dir,{profile:"dark_acceptance_v1"});
+    // Previously recorded consumer responses used the older aliases.
+    const override = 'if(cmd.startsWith("queues consumers list")) output([{type:"worker",script_name:"maildesk-cf-relay-outbound",settings:{batch_size:1,max_concurrency:1,max_retries:5,dead_letter_queue:"maildesk-cf-relay-dlq"}}]);';
+    const {result, out} = runCoverageCollection(fixture,dir,{profile:"dark_acceptance_v1",override});
     const evidence = JSON.parse(readFileSync(out,"utf8"));
     expect(result.status).toBe(0);
     expect(evidence.cf_readback.coverage.missing_acceptance_surfaces).toContain("worker_deployment_identity");
@@ -315,12 +318,13 @@ printf '%s\n' '${JSON.stringify({ snapshot_captured_at: "2026-08-18T00:03:00.000
     ["invalid settings", 'if(cmd.startsWith("email-routing settings")) output({enabled:"yes"});'],
     ["invalid catch-all", 'if(cmd.startsWith("email-routing rules catch-all")) output(null);'],
     ["incomplete cursor", 'if(cmd.startsWith("r2 buckets list")) output([],{cursor:"next"});'],
+    ["conflicting consumer", 'if(cmd.startsWith("queues consumers list")) output([{type:"worker",script:"one",script_name:"two",dead_letter_queue:"dlq",settings:{batch_size:1,max_concurrency:1,max_retries:5}}]);'],
     ["D1 read error", 'if(cmd.startsWith("d1 query")) output([{success:false,results:[]}]);'],
     ["wrong object", 'if(cmd.startsWith("r2 objects list")) output([{key:"wrong"}]);'],
   ]) test("preserves an incomplete read without leaking output for " + label, () => {
     const dir = mkdtempSync(join(tmpdir(),"maildesk-cf-failure-"));
     const fixture = createCoverageFixture(dir);
-    const full = label === "D1 read error" || label === "wrong object";
+    const full = label === "conflicting consumer" || label === "D1 read error" || label === "wrong object";
     if (full) writeJson(fixture.desiredPath, JSON.parse(readFileSync(resolve(root,"config/desired-state.example.json"),"utf8")));
     const {result,out,log} = runCoverageCollection(fixture,dir,{canary:!full,override:body});
     const raw = readFileSync(out,"utf8");
@@ -444,8 +448,8 @@ if (cmd.startsWith("email-sending subdomains list ")) output([{name:"zone01.exam
 if (cmd.startsWith("d1 list ")) page([{uuid:db,name:"maildesk-cf-relay-db"}]);
 if (cmd.startsWith("queues list ")) page([{queue_id:"q",queue_name:"maildesk-cf-relay-jobs"},{queue_id:"d",queue_name:"maildesk-cf-relay-dlq"}]);
 if (cmd.startsWith("r2 buckets list ")) output({buckets:[{name:"maildesk-cf-policy"},{name:"maildesk-cf-relay-spool"}]},{cursor:""});
-if (cmd.startsWith("queues consumers list --queue-id q ")) output([{type:"worker",script_name:"maildesk-cf-relay-outbound",
-  settings:{batch_size:1,max_concurrency:1,max_retries:5,dead_letter_queue:"maildesk-cf-relay-dlq"}}]);
+if (cmd.startsWith("queues consumers list --queue-id q ")) output([{type:"worker",script:"maildesk-cf-relay-outbound",
+  dead_letter_queue:"maildesk-cf-relay-dlq",settings:{batch_size:1,max_concurrency:1,max_retries:5}}]);
 if (cmd.startsWith("workers deployments list ") && names[worker]) output({deployments:[{annotations,versions:[{version_id:version,percentage:100}]}]});
 if (cmd.startsWith("workers versions get "+version+" ") && names[worker]) {
   const bindings = [{type:"d1",id:db,name:"DB"}];
