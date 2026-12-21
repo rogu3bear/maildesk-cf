@@ -8,8 +8,10 @@ command = "bun run check:mail-worker-bundles"
 
 [vars]
 # Disabled until the resource, OAuth issuer and exact subject/client bindings
-# have independent authorization and runtime readback. No login server is supplied.
+# have independent authorization and runtime readback. The default JWT profile
+# requires an external login server; the optional broker profile is below.
 MAILDESK_MCP_MODE = "disabled"
+MAILDESK_MCP_AUTH_PROFILE = "resource_jwt"
 MAILDESK_OPERATOR_DELIVERY_MODE = "inbox_relay"
 MAILDESK_MCP_RESOURCE = "https://maildesk.example.com/mcp"
 MAILDESK_MCP_ISSUER = "https://login.example.com"
@@ -26,3 +28,15 @@ binding = "POLICY_STORE"
 bucket_name = "maildesk-cf-policy"
 
 # No Email, Queue, relay spool, schedule, HTTP route or credential binding.
+
+# Optional cloudflare_oauth profile (still requires MAILDESK_MCP_MODE=read_only):
+# - Set MAILDESK_MCP_ISSUER to the MCP resource origin, e.g. https://maildesk.example.com
+# - Set MAILDESK_ACCESS_TEAM_DOMAIN and the dedicated /authorize application's AUD.
+# - Set MAILDESK_MCP_REDIRECT_URIS_JSON to exact reviewed HTTPS client callbacks.
+# - Bind SHA-256(JSON.stringify([Access issuer, verified Access sub])) and the
+#   approved OAuth client ID in MAILDESK_MCP_BINDINGS_JSON. Email is not authority.
+# - Protect browser /authorize with Access; do not enable Managed OAuth on /mcp.
+# - Add only this namespace; the same Worker hosts both logical OAuth roles.
+# [[kv_namespaces]]
+# binding = "OAUTH_KV"
+# id = "00000000000000000000000000000000"

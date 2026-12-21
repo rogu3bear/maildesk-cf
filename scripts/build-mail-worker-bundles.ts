@@ -107,7 +107,7 @@ async function buildRole(
     platform: "browser",
     target: "es2022",
     conditions: ["workerd", "worker", "browser"],
-    external: ["*.wasm"],
+    external: ["*.wasm", ...(role.role === "mail-mcp" ? ["cloudflare:workers"] : [])],
     legalComments: "none",
     minify: true,
     metafile: true,
@@ -117,7 +117,8 @@ async function buildRole(
     logLevel: "silent",
   });
   if (!result.metafile) throw new Error(`${role.role} build did not emit a dependency metafile`);
-  assertWorkerImportBoundary(Object.keys(result.metafile.inputs), role.entrypoint);
+  const externalImports = Object.values(result.metafile.outputs).flatMap(output => output.imports.filter(item => item.external).map(item => item.path));
+  assertWorkerImportBoundary(Object.keys(result.metafile.inputs), role.entrypoint, externalImports);
 
   if (role.router) {
     copyFileSync(

@@ -88,7 +88,8 @@ const roles = [
     entrypoint: "workers/mail-mcp/src/index.ts",
     router: true,
     requiredInputs: ["workers/mail-mcp/src/index.ts", "workers/mail-mcp/src/auth.ts", "workers/mail-mcp/src/read-model.ts",
-      "workers/mail-mcp/src/request.ts", "workers/shared/policy-store.ts", "workers/shared/route-status-reader.ts",
+      "workers/mail-mcp/src/request.ts", "workers/mail-mcp/src/handler.ts", "workers/mail-mcp/src/cloudflare-oauth.ts",
+      "workers/mail-mcp/src/consent.ts", "workers/ui/access.ts", "workers/shared/policy-store.ts", "workers/shared/route-status-reader.ts",
       "generated/router-wasm/maildesk_router_bg.wasm"],
   },
 ] as const;
