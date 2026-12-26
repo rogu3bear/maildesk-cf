@@ -105,12 +105,25 @@ pub struct ReplyReceipt {
     pub from_identity: String,
 }
 
+// Keep the full snapshot endpoint registered for existing API consumers.
+#[cfg(feature = "ssr")]
 #[server(prefix = "/desk/api")]
+#[allow(dead_code)]
 pub async fn load_desk() -> Result<DeskSnapshot, ServerFnError> {
+    send_wrapper::SendWrapper::new(async move {
+        crate::server::desk::load_desk(crate::server::desk::DeskSnapshotScope::Full)
+            .await
+            .map_err(crate::server::server_error)
+    })
+    .await
+}
+
+#[server(prefix = "/desk/api")]
+pub async fn load_desk_for_page() -> Result<DeskSnapshot, ServerFnError> {
     #[cfg(feature = "ssr")]
     {
         send_wrapper::SendWrapper::new(async move {
-            crate::server::desk::load_desk()
+            crate::server::desk::load_desk(crate::server::desk::DeskSnapshotScope::Page)
                 .await
                 .map_err(crate::server::server_error)
         })
