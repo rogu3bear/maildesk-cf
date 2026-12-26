@@ -7,7 +7,7 @@ use leptos_router::{
 };
 
 use crate::api::{
-    load_desk, load_thread, DeskSnapshot, QueueReply, RouteHealthSummary, ThreadDetail,
+    load_desk_for_page, load_thread, DeskSnapshot, QueueReply, RouteHealthSummary, ThreadDetail,
 };
 
 #[allow(dead_code)]
@@ -293,7 +293,10 @@ fn ArchitecturePage() -> impl IntoView {
 #[component]
 fn DeskPage() -> impl IntoView {
     let refresh = RwSignal::new(0_usize);
-    let snapshot = Resource::new(move || refresh.get(), |_| async move { load_desk().await });
+    let snapshot = Resource::new(
+        move || refresh.get(),
+        |_| async move { load_desk_for_page().await },
+    );
 
     view! {
         <Suspense fallback=move || view! { <DeskLoading/> }>
