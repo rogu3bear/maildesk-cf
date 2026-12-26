@@ -1708,3 +1708,32 @@ a {
   text-overflow: clip;
   overflow-wrap: anywhere;
 }
+
+.route-pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.83rem;
+}
+
+.route-pages .button,
+.route-pages select {
+  display: inline-flex;
+  min-height: 46px;
+  padding: 0 12px;
+}
+
+.route-pages select {
+  color: var(--ink);
+  background: var(--paper-bright);
+  border: 1px solid var(--line-dark);
+  border-radius: 8px;
+}
+
+.route-pages span {
+  color: var(--ink-soft);
+  font-family: var(--mono);
+}

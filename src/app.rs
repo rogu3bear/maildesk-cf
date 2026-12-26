@@ -292,6 +292,8 @@ fn ArchitecturePage() -> impl IntoView {
 
 #[component]
 fn DeskPage() -> impl IntoView {
+    // Keep the selection outside the snapshot so a failed refresh and retry preserve it.
+    let route_page = RwSignal::new(1_usize);
     let refresh = RwSignal::new(0_usize);
     let snapshot = Resource::new(
         move || refresh.get(),
@@ -306,7 +308,7 @@ fn DeskPage() -> impl IntoView {
                     <DeskFailure message=user_facing_server_error(error.to_string()) refresh=refresh/>
                 }.into_any(),
                 Some(Ok(data)) => view! {
-                    <DeskLoaded data=data refresh=refresh/>
+                    <DeskLoaded data=data refresh=refresh route_page=route_page/>
                 }.into_any(),
             }}
         </Suspense>
@@ -342,7 +344,11 @@ fn DeskFailure(message: String, refresh: RwSignal<usize>) -> impl IntoView {
 }
 
 #[component]
-fn DeskLoaded(data: DeskSnapshot, refresh: RwSignal<usize>) -> impl IntoView {
+fn DeskLoaded(
+    data: DeskSnapshot,
+    refresh: RwSignal<usize>,
+    route_page: RwSignal<usize>,
+) -> impl IntoView {
     let DeskSnapshot {
         operator,
         preview,
@@ -354,7 +360,7 @@ fn DeskLoaded(data: DeskSnapshot, refresh: RwSignal<usize>) -> impl IntoView {
     } = data;
     if operator_delivery_mode == "inbox_relay" {
         return view! {
-            <RoutingHealthDashboard operator=operator preview=preview routes=routes refresh=refresh/>
+            <RoutingHealthDashboard operator=operator preview=preview routes=routes refresh=refresh route_page=route_page/>
         }
         .into_any();
     }
@@ -483,11 +489,24 @@ fn DeskLoaded(data: DeskSnapshot, refresh: RwSignal<usize>) -> impl IntoView {
     }.into_any()
 }
 
+const ROUTES_PER_PAGE: usize = 50;
+// Numbered pages start at one. Operators can opt into the full list for browser Find.
+const ALL_ROUTES: usize = 0;
+
+fn route_range(page: usize, count: usize) -> std::ops::Range<usize> {
+    if page == ALL_ROUTES || count == 0 {
+        return 0..count;
+    }
+    let start = (page.min(count.div_ceil(ROUTES_PER_PAGE)) - 1) * ROUTES_PER_PAGE;
+    start..start.saturating_add(ROUTES_PER_PAGE).min(count)
+}
+
 #[component]
 fn RoutingHealthDashboard(
     operator: String,
     preview: bool,
     routes: Vec<RouteHealthSummary>,
+    route_page: RwSignal<usize>,
     refresh: RwSignal<usize>,
 ) -> impl IntoView {
     let exception_count = routes
@@ -499,6 +518,14 @@ fn RoutingHealthDashboard(
         .filter(|route| projected_route_class(route) == "current")
         .count();
     let route_count = routes.len();
+    let pages = route_count.div_ceil(ROUTES_PER_PAGE);
+    // Clamp only on a successful snapshot, without subscribing the dashboard to page changes.
+    if pages <= 1 {
+        route_page.set(1);
+    } else if route_page.get_untracked() > pages {
+        route_page.set(pages);
+    }
+    let visible = move || route_range(route_page.get(), route_count);
 
     view! {
         <div class="desk-page">
@@ -543,9 +570,38 @@ fn RoutingHealthDashboard(
                             view! { <div class="desk-empty"><h3>"No routes have been projected."</h3><p>"Run the policy-sync command against a migrated local D1 database before deployment planning."</p></div> }.into_any()
                         } else {
                             view! {
-                                <ol class="thread-list" id="proof">
-                                    {routes.into_iter().map(|route| {
-                                        let needs_attention = route_needs_attention(&route);
+                                {(pages > 1).then(|| view! {
+                                    <nav class="route-pages" aria-label="Route pages">
+                                        <button class="button button--quiet" type="button" aria-controls="proof"
+                                            disabled=move || { route_page.get() <= 1 }
+                                            on:click=move |_| route_page.update(|page| { if *page > 1 { *page -= 1; } })>"Previous"</button>
+                                        <label>"Page "
+                                            <select aria-controls="proof" prop:value=move || route_page.get().to_string()
+                                                on:change=move |event| {
+                                                    if let Ok(page) = event_target_value(&event).parse::<usize>() {
+                                                        if page <= pages {
+                                                            route_page.set(page);
+                                                        }
+                                                    }
+                                                }>
+                                                {(1..=pages).map(|page| view! {
+                                                    <option value=page.to_string() selected={page == route_page.get_untracked()}>{page}</option>
+                                                }).collect_view()}
+                                                <option value="0" selected={route_page.get_untracked() == ALL_ROUTES}>"All routes"</option>
+                                            </select>
+                                        </label>
+                                        <button class="button button--quiet" type="button" aria-controls="proof"
+                                            disabled=move || { route_page.get() == ALL_ROUTES || route_page.get() >= pages }
+                                            on:click=move |_| route_page.update(|page| { if (1..pages).contains(page) { *page += 1; } })>"Next"</button>
+                                        <span role="status">{move || {
+                                            let range = visible();
+                                            format!("Routes {}–{} of {route_count}", range.start + 1, range.end)
+                                        }}</span>
+                                    </nav>
+                                })}
+                                <ol class="thread-list" id="proof" start=move || visible().start + 1>
+                                    {move || routes[visible()].iter().map(|route| {
+                                        let needs_attention = route_needs_attention(route);
                                         let observed = route.observed_provider.clone().unwrap_or_else(|| "unobserved".to_string());
                                         let inbound_provider = proof_timestamp(route.last_inbound_provider_accepted_at.as_deref());
                                         let inbound_provider_ids = if route.last_inbound_provider_message_ids.is_empty() { "Not recorded".to_string() } else { route.last_inbound_provider_message_ids.join(", ") };
@@ -553,9 +609,9 @@ fn RoutingHealthDashboard(
                                         let reply_provider = proof_timestamp(route.last_reply_provider_accepted_at.as_deref());
                                         let reply_provider_id = route.last_reply_provider_message_id.clone().unwrap_or_else(|| "Not recorded".to_string());
                                         let reply_verified = proof_timestamp(route.last_reply_verified_at.as_deref());
-                                        let next = next_route_action(&route);
+                                        let next = next_route_action(route);
                                         let revision = route.policy_sha256.clone().unwrap_or_else(|| "unbound".to_string());
-                                        let route_state = projected_route_class(&route).to_string();
+                                        let route_state = projected_route_class(route).to_string();
                                         let projection = route.operational_status.as_ref().filter(|_| route.projection_state == "current");
                                         let observed_at = projection.map(|status| status.observed_at.clone()).unwrap_or_else(|| "Not observed".to_string());
                                         let processing = projection.map(|status| status.inbound_processing.clone()).unwrap_or_else(|| "unknown".to_string());
@@ -972,6 +1028,68 @@ mod routing_health_tests {
     }
 
     #[test]
+    fn route_windows_cover_the_snapshot_once_and_clamp_stale_pages() {
+        for count in [0_usize, 1, 49, 50, 51, 100, 101, 4096] {
+            let pages = count.div_ceil(ROUTES_PER_PAGE).max(1);
+            let windows = (1..=pages).flat_map(|page| route_range(page, count));
+            assert!(windows.eq(0..count));
+            assert_eq!(route_range(usize::MAX, count), route_range(pages, count));
+            assert_eq!(route_range(ALL_ROUTES, count), 0..count);
+        }
+        assert_eq!(route_range(1, 4096), 0..50);
+        assert_eq!(route_range(82, 4096), 4050..4096);
+    }
+
+    #[test]
+    fn route_pages_render_in_snapshot_order_and_keep_selection_on_refresh(
+    ) -> Result<(), serde_json::Error> {
+        let template = fixture("current", "current")?;
+        let render = |count: usize, page: usize| {
+            Owner::new().with(|| {
+                provide_context(RequestUrl::new("http://example.com/desk"));
+                let selected = RwSignal::new(page);
+                let routes = (0..count)
+                    .rev()
+                    .map(|index| RouteHealthSummary {
+                        route_address: format!("route-{index}@example.com"),
+                        ..template.clone()
+                    })
+                    .collect::<Vec<_>>();
+                let html = view! {
+                    <Router>
+                        <RoutingHealthDashboard operator="authorized-operator".to_string() preview=true
+                            routes=routes refresh=RwSignal::new(0) route_page=selected/>
+                    </Router>
+                }
+                .to_html();
+                (html, selected.get_untracked())
+            })
+        };
+        let (first, _) = render(51, 1);
+        assert!(first.contains("Routes 1–50 of 51"));
+        assert_eq!(first.matches("route-health-copy").count(), 50);
+        assert!(first.contains("route-50@example.com"));
+        assert!(first.find("route-50@example.com") < first.find("route-1@example.com"));
+        assert!(!first.contains("route-0@example.com"));
+        let (last, selected) = render(51, 2);
+        assert_eq!(selected, 2);
+        assert!(last.contains("route-0@example.com"));
+        assert_eq!(last.matches("route-health-copy").count(), 1);
+        assert_eq!(render(51, 3).1, 2);
+        let (small, selected) = render(50, 2);
+        assert_eq!(selected, 1);
+        assert!(!small.contains("Route pages"));
+        assert_eq!(
+            render(51, ALL_ROUTES)
+                .0
+                .matches("route-health-copy")
+                .count(),
+            51
+        );
+        Ok(())
+    }
+
+    #[test]
     fn held_delivery_does_not_imply_a_provider_attempt() -> Result<(), serde_json::Error> {
         let mut route = fixture("current", "needs_attention")?;
         if let Some(status) = route.operational_status.as_mut() {
@@ -1005,7 +1123,7 @@ mod routing_health_tests {
             view! {
                 <Router>
                     <RoutingHealthDashboard operator="authorized-operator".to_string() preview=true
-                        routes=vec![current, stale, missing] refresh=RwSignal::new(0)/>
+                        routes=vec![current, stale, missing] refresh=RwSignal::new(0) route_page=RwSignal::new(1)/>
                 </Router>
             }
             .to_html()
