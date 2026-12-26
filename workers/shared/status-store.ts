@@ -23,21 +23,53 @@ interface StatusRow {
   pending_dispatch: number; pending_queue: number; unknown_provider_attempts: number; quarantined: number;
 }
 
-export const ROUTE_STATUS_INPUT_SQL = `SELECT ar.id AS route_id, ar.status_generation AS source_generation,
+// Rank history once per table for routes on the page that need a fallback.
+// A single route keeps the direct lookup to avoid ranking its entire history.
+export const ROUTE_STATUS_INPUT_SQL = `WITH route_page AS MATERIALIZED (
+    SELECT ar.id FROM alias_routes ar JOIN route_health rh ON rh.route_id = ar.id
+    WHERE ar.policy_sha256 = ?1 AND ar.id > ?2
+      AND (?3 IS NULL OR ar.id IN (SELECT value FROM json_each(?3)))
+    ORDER BY ar.id LIMIT ${ROUTE_STATUS_REFRESH_PAGE_SIZE + 1}
+  ), recipient_page AS MATERIALIZED (
+    SELECT rp.id,
+      (SELECT CASE WHEN rd.status = 'pending' THEN 'pending' ELSE 'recovery_required' END
+       FROM inbound_recipient_deliveries rd JOIN inbound_deliveries d ON d.id = rd.delivery_id
+       WHERE d.route_id = rp.id AND d.policy_sha256 = ?1
+         AND rd.status IN ('pending','sending','recovery_required')
+       ORDER BY (rd.status != 'pending') DESC, julianday(d.received_at) DESC LIMIT 1) AS inbound_recipient_status,
+      (SELECT CASE WHEN rd.status = 'pending' AND d.status = 'pending' AND d.policy_sha256 = ?1 THEN 'pending' ELSE 'recovery_required' END
+       FROM delivery_only_recipient_deliveries rd JOIN delivery_only_deliveries d ON d.id = rd.delivery_id
+       WHERE d.route_id = rp.id AND rd.status IN ('pending','sending','recovery_required')
+       ORDER BY (rd.status != 'pending' OR d.policy_sha256 != ?1 OR d.status IN ('recovery_required','partial_delivery')) DESC,
+         julianday(d.received_at) DESC LIMIT 1) AS delivery_only_recipient_status
+    FROM route_page rp
+  ), inbound_page AS MATERIALIZED (
+    SELECT route_id, status FROM (
+      SELECT route_id, status, row_number() OVER (
+        PARTITION BY route_id ORDER BY julianday(received_at) DESC, rowid
+      ) AS delivery_rank FROM inbound_deliveries
+      WHERE policy_sha256 = ?1 AND route_id IN (SELECT id FROM recipient_page WHERE inbound_recipient_status IS NULL)
+    ) WHERE delivery_rank = 1
+  ), delivery_only_page AS MATERIALIZED (
+    SELECT route_id, status FROM (
+      SELECT route_id, status, row_number() OVER (
+        PARTITION BY route_id ORDER BY julianday(received_at) DESC, rowid
+      ) AS delivery_rank FROM delivery_only_deliveries
+      WHERE policy_sha256 = ?1 AND route_id IN (SELECT id FROM recipient_page WHERE delivery_only_recipient_status IS NULL)
+    ) WHERE delivery_rank = 1
+  )
+  SELECT ar.id AS route_id, ar.status_generation AS source_generation,
   ar.enabled, ar.policy_sha256, rh.desired_provider,
-  COALESCE((SELECT CASE WHEN rd.status = 'pending' THEN 'pending' ELSE 'recovery_required' END
-    FROM inbound_recipient_deliveries rd JOIN inbound_deliveries d ON d.id = rd.delivery_id
-    WHERE d.route_id = ar.id AND d.policy_sha256 = ar.policy_sha256
-      AND rd.status IN ('pending','sending','recovery_required')
-    ORDER BY (rd.status != 'pending') DESC, julianday(d.received_at) DESC LIMIT 1),
-    (SELECT d.status FROM inbound_deliveries d WHERE d.route_id = ar.id AND d.policy_sha256 = ar.policy_sha256
-    ORDER BY julianday(d.received_at) DESC LIMIT 1), rh.inbound_status) AS inbound_status,
-  COALESCE((SELECT CASE WHEN rd.status = 'pending' AND d.status = 'pending' AND d.policy_sha256 = ar.policy_sha256 THEN 'pending' ELSE 'recovery_required' END
-    FROM delivery_only_recipient_deliveries rd JOIN delivery_only_deliveries d ON d.id = rd.delivery_id
-    WHERE d.route_id = ar.id AND rd.status IN ('pending','sending','recovery_required')
-    ORDER BY (rd.status != 'pending' OR d.policy_sha256 != ar.policy_sha256 OR d.status IN ('recovery_required','partial_delivery')) DESC, julianday(d.received_at) DESC LIMIT 1),
-    (SELECT d.status FROM delivery_only_deliveries d WHERE d.route_id = ar.id AND d.policy_sha256 = ar.policy_sha256
-    ORDER BY julianday(d.received_at) DESC LIMIT 1)) AS delivery_only_status,
+  COALESCE(rp.inbound_recipient_status,
+    CASE WHEN (SELECT count(*) FROM route_page) = 1 THEN
+      (SELECT d.status FROM inbound_deliveries d WHERE d.route_id = ar.id AND d.policy_sha256 = ar.policy_sha256
+      ORDER BY julianday(d.received_at) DESC, d.rowid LIMIT 1)
+    ELSE (SELECT d.status FROM inbound_page d WHERE d.route_id = ar.id) END, rh.inbound_status) AS inbound_status,
+  COALESCE(rp.delivery_only_recipient_status,
+    CASE WHEN (SELECT count(*) FROM route_page) = 1 THEN
+      (SELECT d.status FROM delivery_only_deliveries d WHERE d.route_id = ar.id AND d.policy_sha256 = ar.policy_sha256
+      ORDER BY julianday(d.received_at) DESC, d.rowid LIMIT 1)
+    ELSE (SELECT d.status FROM delivery_only_page d WHERE d.route_id = ar.id) END) AS delivery_only_status,
   (SELECT count(*) FROM delivery_only_recipient_deliveries rd JOIN delivery_only_deliveries d ON d.id = rd.delivery_id
     WHERE d.route_id = ar.id AND rd.status IN ('sending','recovery_required')) AS delivery_only_unknown,
   (SELECT count(*) FROM delivery_only_recipient_deliveries rd JOIN delivery_only_deliveries d ON d.id = rd.delivery_id
@@ -73,12 +105,10 @@ export const ROUTE_STATUS_INPUT_SQL = `SELECT ar.id AS route_id, ar.status_gener
     WHERE rr.route_id = ar.id AND (rad.status = 'sending' OR rat.status = 'recovery_required')) +
     (SELECT count(*) FROM inbound_recipient_deliveries rd JOIN inbound_deliveries d ON d.id = rd.delivery_id
     WHERE d.route_id = ar.id AND rd.status IN ('sending','recovery_required'))) AS unknown_provider_attempts
-  FROM alias_routes ar JOIN route_health rh ON rh.route_id = ar.id
+  FROM recipient_page rp JOIN alias_routes ar ON ar.id = rp.id JOIN route_health rh ON rh.route_id = ar.id
   LEFT JOIN current_route_reply_authorizations a ON a.id =
     (SELECT min(representative.id) FROM current_route_reply_authorizations representative WHERE representative.route_id = ar.id)
-  WHERE ar.policy_sha256 = ?1 AND ar.id > ?2
-    AND (?3 IS NULL OR ar.id IN (SELECT value FROM json_each(?3)))
-  ORDER BY ar.id LIMIT ${ROUTE_STATUS_REFRESH_PAGE_SIZE + 1}`;
+  ORDER BY ar.id`;
 
 /** Best-effort derived-state materialization. Losing a generation race leaves
  * the projection absent/unknown; it never overwrites newer evidence.
