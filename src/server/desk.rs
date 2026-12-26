@@ -42,6 +42,18 @@ impl OperatorDeliveryMode {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum DeskSnapshotScope {
+    Full,
+    Page,
+}
+
+impl DeskSnapshotScope {
+    fn loads_route_health(self, delivery_mode: OperatorDeliveryMode) -> bool {
+        matches!(self, Self::Full) || delivery_mode == OperatorDeliveryMode::InboxRelay
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct ThreadRow {
     id: String,
@@ -114,7 +126,7 @@ struct OutboundReplyRequestedJob {
     queued_at: String,
 }
 
-pub async fn load_desk() -> AppResult<DeskSnapshot> {
+pub async fn load_desk(scope: DeskSnapshotScope) -> AppResult<DeskSnapshot> {
     let state = app_state()?;
     let delivery_mode = operator_delivery_mode(&state);
     if delivery_mode == OperatorDeliveryMode::Invalid {
@@ -141,7 +153,11 @@ pub async fn load_desk() -> AppResult<DeskSnapshot> {
     }
 
     let db = state.db().map_err(db_binding_error)?;
-    let routes = query_route_health(&db).await?;
+    let routes = if scope.loads_route_health(delivery_mode) {
+        query_route_health(&db).await?
+    } else {
+        Vec::new()
+    };
     let threads = if delivery_mode == OperatorDeliveryMode::InboxRelay {
         Vec::new()
     } else {
@@ -677,8 +693,8 @@ mod tests {
     use super::{
         dashboard_operator_label, map_thread, normalize_identifier, normalize_mailbox,
         normalize_subject, normalize_text, parse_operator_delivery_mode, require_web_desk_mode,
-        route_decision_for_thread, OperatorDeliveryMode, ThreadRow, MAX_REPLY_BODY_BYTES,
-        MAX_REPLY_SUBJECT_BYTES,
+        route_decision_for_thread, DeskSnapshotScope, OperatorDeliveryMode, ThreadRow,
+        MAX_REPLY_BODY_BYTES, MAX_REPLY_SUBJECT_BYTES,
     };
 
     fn example_thread_row() -> ThreadRow {
@@ -798,6 +814,14 @@ mod tests {
                 OperatorDeliveryMode::Invalid
             );
         }
+    }
+
+    #[test]
+    fn only_the_web_desk_page_skips_route_health() {
+        assert!(!DeskSnapshotScope::Page.loads_route_health(OperatorDeliveryMode::WebDesk));
+        assert!(DeskSnapshotScope::Full.loads_route_health(OperatorDeliveryMode::WebDesk));
+        assert!(DeskSnapshotScope::Page.loads_route_health(OperatorDeliveryMode::InboxRelay));
+        assert!(DeskSnapshotScope::Full.loads_route_health(OperatorDeliveryMode::InboxRelay));
     }
 
     #[test]
