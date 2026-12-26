@@ -68,11 +68,13 @@ test("paged delivery history preserves chronological ties and older-policy recov
     insertDelivery.run("z", "1".repeat(64), routeId, f.policySha, sameInstant, "provider_accepted");
     insertDelivery.run("a", "2".repeat(64), routeId, f.policySha, instant, "failed");
     insertDelivery.run("newer-stale", "3".repeat(64), routeId, olderPolicy, "2026-04-22", "pending");
+    const neighborId = "route:example.com:role063";
+    insertDelivery.run("neighbor", "6".repeat(64), neighborId, f.policySha, instant, "failed");
 
     const status = f.db.query(ROUTE_STATUS_INPUT_SQL);
     const page = status.all(f.policySha, "route:example.com:role062", null);
     expect(page).toEqual([
-      expect.objectContaining({ route_id: "route:example.com:role063" }),
+      expect.objectContaining({ route_id: neighborId, delivery_only_status: "failed" }),
       expect.objectContaining({
         route_id: routeId, inbound_status: "provider_accepted", delivery_only_status: "provider_accepted",
       }),
@@ -82,9 +84,13 @@ test("paged delivery history preserves chronological ties and older-policy recov
     f.db.run(`INSERT INTO delivery_only_recipient_deliveries
       (delivery_id, recipient_ref, delivery_message_id, delivery_payload_r2_key, delivery_payload_sha256)
       VALUES ('newer-stale', ?, 'recipient', 'payload', ?)`, ["4".repeat(64), "5".repeat(64)]);
-    expect(status.get(f.policySha, "", JSON.stringify([routeId]))).toMatchObject({
+    const expected = {
       route_id: routeId, inbound_status: "provider_accepted", delivery_only_status: "recovery_required", delivery_only_pending: 1,
-    });
+    };
+    expect(status.get(f.policySha, "", JSON.stringify([routeId]))).toMatchObject(expected);
+    expect(status.all(f.policySha, "route:example.com:role062", null)).toEqual([
+      page[0], expect.objectContaining(expected),
+    ]);
   } finally { f.db.close(); }
 });
 
