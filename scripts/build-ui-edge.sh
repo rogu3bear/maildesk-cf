@@ -38,7 +38,8 @@ if [ "$(worker-build --version | awk '{print $1}')" != "$EXPECTED_WORKER_BUILD_V
   exit 1
 fi
 
-./scripts/with-ui-wasm-bindgen-cli.sh cargo leptos build --release
+# The Worker below handles SSR. The native src/main.rs is an empty entry point.
+./scripts/with-ui-wasm-bindgen-cli.sh cargo leptos build --release --frontend-only
 bun ./scripts/hash-ui-assets.mjs
 source "$ROOT_DIR/target/ui-asset-hashes.env"
 ./scripts/with-ui-wasm-bindgen-cli.sh worker-build --release --features ssr
