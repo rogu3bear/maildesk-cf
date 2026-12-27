@@ -39,7 +39,8 @@ if [ "$(worker-build --version | awk '{print $1}')" != "$EXPECTED_WORKER_BUILD_V
 fi
 
 # The Worker below handles SSR. The native src/main.rs is an empty entry point.
-./scripts/with-ui-wasm-bindgen-cli.sh cargo leptos build --release --frontend-only
+# Optimize browser Wasm for size to reduce cold-load transfer time.
+./scripts/with-ui-wasm-bindgen-cli.sh env CARGO_PROFILE_RELEASE_OPT_LEVEL=z cargo leptos build --release --frontend-only
 bun ./scripts/hash-ui-assets.mjs
 source "$ROOT_DIR/target/ui-asset-hashes.env"
 ./scripts/with-ui-wasm-bindgen-cli.sh worker-build --release --features ssr
