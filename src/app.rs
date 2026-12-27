@@ -7,7 +7,8 @@ use leptos_router::{
 };
 
 use crate::api::{
-    load_desk_for_page, load_thread, DeskSnapshot, QueueReply, RouteHealthSummary, ThreadDetail,
+    load_desk_view, load_thread, DeskSnapshot, QueueReply, RouteHealthSummary, RouteRun,
+    ThreadDetail,
 };
 
 #[allow(dead_code)]
@@ -297,7 +298,7 @@ fn DeskPage() -> impl IntoView {
     let refresh = RwSignal::new(0_usize);
     let snapshot = Resource::new(
         move || refresh.get(),
-        |_| async move { load_desk_for_page().await },
+        |_| async move { load_desk_view().await },
     );
 
     view! {
@@ -345,7 +346,7 @@ fn DeskFailure(message: String, refresh: RwSignal<usize>) -> impl IntoView {
 
 #[component]
 fn DeskLoaded(
-    data: DeskSnapshot,
+    data: DeskSnapshot<RouteRun>,
     refresh: RwSignal<usize>,
     route_page: RwSignal<usize>,
 ) -> impl IntoView {
@@ -501,23 +502,39 @@ fn route_range(page: usize, count: usize) -> std::ops::Range<usize> {
     start..start.saturating_add(ROUTES_PER_PAGE).min(count)
 }
 
+fn route_rows(
+    runs: &[RouteRun],
+    range: std::ops::Range<usize>,
+) -> impl Iterator<Item = (&String, &RouteHealthSummary)> {
+    runs.iter()
+        .flat_map(|run| {
+            run.addresses
+                .iter()
+                .map(move |address| (address, &run.detail))
+        })
+        .skip(range.start)
+        .take(range.len())
+}
+
 #[component]
 fn RoutingHealthDashboard(
     operator: String,
     preview: bool,
-    routes: Vec<RouteHealthSummary>,
+    routes: Vec<RouteRun>,
     route_page: RwSignal<usize>,
     refresh: RwSignal<usize>,
 ) -> impl IntoView {
-    let exception_count = routes
+    let exception_count: usize = routes
         .iter()
-        .filter(|route| route_needs_attention(route))
-        .count();
-    let ready_count = routes
+        .filter(|run| route_needs_attention(&run.detail))
+        .map(|run| run.addresses.len())
+        .sum();
+    let ready_count: usize = routes
         .iter()
-        .filter(|route| projected_route_class(route) == "current")
-        .count();
-    let route_count = routes.len();
+        .filter(|run| projected_route_class(&run.detail) == "current")
+        .map(|run| run.addresses.len())
+        .sum();
+    let route_count: usize = routes.iter().map(|run| run.addresses.len()).sum();
     let pages = route_count.div_ceil(ROUTES_PER_PAGE);
     // Clamp only on a successful snapshot, without subscribing the dashboard to page changes.
     if pages <= 1 {
@@ -600,7 +617,7 @@ fn RoutingHealthDashboard(
                                     </nav>
                                 })}
                                 <ol class="thread-list" id="proof" start=move || visible().start + 1>
-                                    {move || routes[visible()].iter().map(|route| {
+                                    {move || route_rows(&routes, visible()).map(|(address, route)| {
                                         let needs_attention = route_needs_attention(route);
                                         let observed = route.observed_provider.clone().unwrap_or_else(|| "unobserved".to_string());
                                         let inbound_provider = proof_timestamp(route.last_inbound_provider_accepted_at.as_deref());
@@ -629,7 +646,7 @@ fn RoutingHealthDashboard(
                                                     <div class="thread-status" data-status=if needs_attention { "open" } else { "closed" }></div>
                                                     <div class="thread-copy route-health-copy">
                                                         <span>{route.decision_kind.clone()}" · "{route_state}" · "{route.operator_count}" destinations"</span>
-                                                        <strong>{route.route_address.clone()}</strong>
+                                                        <strong>{address.clone()}</strong>
                                                         <small>"Reply as "{route.reply_identity.clone()}</small>
                                                         <small>"Desired "{route.desired_provider.clone()}" · observed "{observed}</small>
                                                         <small>"Inbound processing: "{processing}" · ordinary authority: "{activation}</small>
@@ -1041,6 +1058,50 @@ mod routing_health_tests {
     }
 
     #[test]
+    fn route_runs_round_trip_proofs_and_page_boundaries() -> Result<(), serde_json::Error> {
+        let current = fixture("current", "current")?;
+        let mut inbound = current.clone();
+        inbound
+            .last_inbound_provider_message_ids
+            .push("id-1".into());
+        let mut reply = inbound.clone();
+        reply.last_reply_provider_message_id = Some("id-2".into());
+        let mut stale = reply.clone();
+        stale.projection_state = "stale".into();
+        let mut missing = stale.clone();
+        missing.operational_status = None;
+        let distinct = vec![
+            current.clone(),
+            inbound,
+            reply,
+            stale,
+            missing,
+            current.clone(),
+        ];
+        assert_eq!(RouteRun::group(distinct.clone()).len(), distinct.len());
+        assert!(RouteRun::group(vec![]).is_empty());
+
+        let mut rows = vec![current; 98];
+        rows[49].route_address = "last@example.com".into();
+        rows[50].route_address = "first@example.com".into();
+        rows.extend(distinct);
+        let encoded = serde_json::to_vec(&RouteRun::group(rows.clone()))?;
+        let runs: Vec<RouteRun> = serde_json::from_slice(&encoded)?;
+        assert_eq!(runs.len(), 6);
+        for page in [1, 2, 3, ALL_ROUTES] {
+            let range = route_range(page, rows.len());
+            let restored = route_rows(&runs, range.clone())
+                .map(|(address, detail)| RouteHealthSummary {
+                    route_address: address.clone(),
+                    ..detail.clone()
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(restored, rows[range]);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn route_pages_render_in_snapshot_order_and_keep_selection_on_refresh(
     ) -> Result<(), serde_json::Error> {
         let template = fixture("current", "current")?;
@@ -1058,7 +1119,7 @@ mod routing_health_tests {
                 let html = view! {
                     <Router>
                         <RoutingHealthDashboard operator="authorized-operator".to_string() preview=true
-                            routes=routes refresh=RwSignal::new(0) route_page=selected/>
+                            routes=RouteRun::group(routes) refresh=RwSignal::new(0) route_page=selected/>
                     </Router>
                 }
                 .to_html();
@@ -1073,6 +1134,7 @@ mod routing_health_tests {
         assert!(!first.contains("route-0@example.com"));
         let (last, selected) = render(51, 2);
         assert_eq!(selected, 2);
+        assert!(last.contains("Current observations</span><b>51</b>"));
         assert!(last.contains("route-0@example.com"));
         assert_eq!(last.matches("route-health-copy").count(), 1);
         assert_eq!(render(51, 3).1, 2);
@@ -1123,12 +1185,13 @@ mod routing_health_tests {
             view! {
                 <Router>
                     <RoutingHealthDashboard operator="authorized-operator".to_string() preview=true
-                        routes=vec![current, stale, missing] refresh=RwSignal::new(0) route_page=RwSignal::new(1)/>
+                        routes=RouteRun::group(vec![current, stale.clone(), stale, missing]) refresh=RwSignal::new(0) route_page=RwSignal::new(1)/>
                 </Router>
             }
             .to_html()
         });
         assert_eq!(html.matches("id=\"proof\"").count(), 1);
+        assert!(html.contains("Exceptions</span><b>4</b>"));
         assert!(html.contains("dispatch_unconfirmed"));
         assert!(html.contains("Recover the known-unsent dispatch by its durable claim ID"));
         assert!(html.contains("projection_unavailable"));

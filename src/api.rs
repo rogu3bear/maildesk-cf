@@ -15,14 +15,14 @@ pub struct ThreadSummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct DeskSnapshot {
+pub struct DeskSnapshot<R = RouteHealthSummary> {
     pub operator: String,
     pub preview: bool,
     pub threads: Vec<ThreadSummary>,
     pub open_count: usize,
     pub outbound_mode: String,
     pub operator_delivery_mode: String,
-    pub routes: Vec<RouteHealthSummary>,
+    pub routes: Vec<R>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -117,7 +117,7 @@ pub async fn load_desk() -> Result<DeskSnapshot, ServerFnError> {
     })
     .await
 }
-
+#[allow(dead_code)] // Retain the original page endpoint for existing clients.
 #[server(prefix = "/desk/api")]
 pub async fn load_desk_for_page() -> Result<DeskSnapshot, ServerFnError> {
     #[cfg(feature = "ssr")]
@@ -175,4 +175,52 @@ pub async fn queue_reply(
     {
         unreachable!("server functions only execute on the server")
     }
+}
+
+/// The view keeps addresses in snapshot order. Only the address is removed
+/// from the detail, so new proof fields automatically participate in equality.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RouteRun {
+    pub detail: RouteHealthSummary,
+    pub addresses: Vec<String>,
+}
+
+#[cfg(feature = "ssr")]
+impl RouteRun {
+    pub fn group(routes: Vec<RouteHealthSummary>) -> Vec<Self> {
+        let mut runs: Vec<Self> = Vec::new();
+        for mut detail in routes {
+            let address = std::mem::take(&mut detail.route_address);
+            match runs.last_mut() {
+                Some(run) if run.detail == detail => run.addresses.push(address),
+                _ => runs.push(Self {
+                    detail,
+                    addresses: vec![address],
+                }),
+            }
+        }
+        runs
+    }
+}
+
+#[server(prefix = "/desk/api")]
+pub async fn load_desk_view() -> Result<DeskSnapshot<RouteRun>, ServerFnError> {
+    let DeskSnapshot {
+        operator,
+        preview,
+        threads,
+        open_count,
+        outbound_mode,
+        operator_delivery_mode,
+        routes,
+    } = load_desk_for_page().await?;
+    Ok(DeskSnapshot {
+        operator,
+        preview,
+        threads,
+        open_count,
+        outbound_mode,
+        operator_delivery_mode,
+        routes: RouteRun::group(routes),
+    })
 }
