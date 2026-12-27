@@ -548,6 +548,7 @@ fn RoutingHealthDashboard(
         route_page.set(page);
     }
     let visible = route_range(page, route_count);
+    let first = visible.start + 1;
 
     view! {
         <div class="desk-page">
@@ -615,10 +616,10 @@ fn RoutingHealthDashboard(
                                         <button class="button button--quiet" type="button" aria-controls="proof"
                                             disabled=move || { route_page.get() == ALL_ROUTES || route_page.get() >= pages }
                                             on:click=move |_| route_page.update(|page| { if (1..pages).contains(page) { *page += 1; } })>"Next"</button>
-                                        <span role="status">{format!("Routes {}–{} of {route_count}", visible.start + 1, visible.end)}</span>
+                                        <span role="status">{format!("Routes {first}–{} of {route_count}", visible.end)}</span>
                                     </nav>
                                 })}
-                                <ol class="thread-list" id="proof" start={visible.start + 1}>
+                                <ol class="thread-list" id="proof" start=first>
                                     {route_rows(&routes, visible).map(|(address, route)| {
                                         let needs_attention = route_needs_attention(route);
                                         let observed = route.observed_provider.clone().unwrap_or_else(|| "unobserved".to_string());
