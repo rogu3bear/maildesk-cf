@@ -85,7 +85,32 @@ struct AuditRow {
     created_at: String,
 }
 
+// Transfer the scalar fields in one string across the D1/Wasm boundary.
+// Keep the two stored JSON documents separate to avoid escaping them again.
+#[derive(Deserialize)]
+struct PackedRouteHealthRow {
+    data: String,
+    last_inbound_provider_message_ids_json: String,
+    projection_json: Option<String>,
+}
+
+impl PackedRouteHealthRow {
+    fn decode(&self) -> serde_json::Result<RouteHealthRow> {
+        serde_json::from_str(&self.data)
+    }
+}
+
+// Serde decodes a sequence in declaration order. Keep this list paired with
+// RouteHealthRow, independently of the order in the named inner SELECT.
+const ROUTE_HEALTH_COLUMNS: &str = "route_address, decision_kind, enabled, desired_provider,
+    observed_provider, operator_count, reply_identity, policy_sha256, inbound_status, reply_status,
+    last_inbound_at, last_reply_at, last_inbound_provider_accepted_at,
+    last_inbox_verified_at, last_reply_provider_accepted_at,
+    last_reply_provider_message_id, last_reply_verified_at, last_error_code,
+    projection_state";
+
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
 struct RouteHealthRow {
     route_address: String,
     decision_kind: String,
@@ -100,14 +125,12 @@ struct RouteHealthRow {
     last_inbound_at: Option<String>,
     last_reply_at: Option<String>,
     last_inbound_provider_accepted_at: Option<String>,
-    last_inbound_provider_message_ids_json: String,
     last_inbox_verified_at: Option<String>,
     last_reply_provider_accepted_at: Option<String>,
     last_reply_provider_message_id: Option<String>,
     last_reply_verified_at: Option<String>,
     last_error_code: Option<String>,
     projection_state: String,
-    projection_json: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -325,9 +348,7 @@ async fn query_threads(db: &worker::D1Database, operator: &str) -> AppResult<Vec
 }
 
 async fn query_route_health(db: &worker::D1Database) -> AppResult<Vec<RouteHealthSummary>> {
-    let rows = db
-        .prepare(
-            "SELECT rh.route_address, rh.decision_kind, ar.enabled, rh.desired_provider, rh.observed_provider,
+    let health = "SELECT rh.route_address, rh.decision_kind, ar.enabled, rh.desired_provider, rh.observed_provider,
                     rh.operator_count, rh.reply_identity, rh.policy_sha256, rh.inbound_status, rh.reply_status,
                     last_inbound_at, last_reply_at,
                     last_inbound_provider_accepted_at, last_inbound_provider_message_ids_json,
@@ -345,25 +366,33 @@ async fn query_route_health(db: &worker::D1Database) -> AppResult<Vec<RouteHealt
                          ELSE 'current' END AS projection_state
              FROM route_health rh
              JOIN alias_routes ar ON ar.id = rh.route_id
-             LEFT JOIN route_status_projection sp ON sp.route_id = rh.route_id
+             LEFT JOIN route_status_projection sp ON sp.route_id = rh.route_id";
+    let rows = db
+        .prepare(format!(
+            "SELECT json_array({ROUTE_HEALTH_COLUMNS}) AS data,
+                    last_inbound_provider_message_ids_json, projection_json
+             FROM ({health})
              ORDER BY CASE
                WHEN inbound_status IN ('partial_delivery', 'recovery_required', 'failed')
                  OR reply_status IN ('partial_delivery', 'recovery_required', 'failed') THEN 0
                ELSE 1
              END, route_address ASC",
-        )
+        ))
         .all()
         .await
         .map_err(|error| d1_error("Failed to query route health.", error))?
-        .results::<RouteHealthRow>()
+        .results::<PackedRouteHealthRow>()
         .map_err(|error| d1_error("Failed to decode route health.", error))?;
 
     rows.into_iter()
-        .map(|row| {
+        .map(|packed| {
+            let row = packed
+                .decode()
+                .map_err(|_| AppError::internal("Failed to decode route health.", "Invalid row"))?;
             let operator_count = usize::try_from(row.operator_count)
                 .map_err(|error| AppError::internal("Stored operator count is invalid.", error))?;
             let last_inbound_provider_message_ids =
-                serde_json::from_str::<Vec<String>>(&row.last_inbound_provider_message_ids_json)
+                serde_json::from_str::<Vec<String>>(&packed.last_inbound_provider_message_ids_json)
                     .map_err(|error| {
                         AppError::internal("Stored provider message IDs are invalid.", error)
                     })?;
@@ -388,7 +417,7 @@ async fn query_route_health(db: &worker::D1Database) -> AppResult<Vec<RouteHealt
                 last_reply_verified_at: row.last_reply_verified_at,
                 last_error_code: row.last_error_code,
                 projection_state: row.projection_state,
-                operational_status: row
+                operational_status: packed
                     .projection_json
                     .as_deref()
                     .and_then(|json| serde_json::from_str::<RouteOperationalStatus>(json).ok())
@@ -693,9 +722,43 @@ mod tests {
     use super::{
         dashboard_operator_label, map_thread, normalize_identifier, normalize_mailbox,
         normalize_subject, normalize_text, parse_operator_delivery_mode, require_web_desk_mode,
-        route_decision_for_thread, DeskSnapshotScope, OperatorDeliveryMode, ThreadRow,
-        MAX_REPLY_BODY_BYTES, MAX_REPLY_SUBJECT_BYTES,
+        route_decision_for_thread, DeskSnapshotScope, OperatorDeliveryMode, PackedRouteHealthRow,
+        ThreadRow, MAX_REPLY_BODY_BYTES, MAX_REPLY_SUBJECT_BYTES, ROUTE_HEALTH_COLUMNS,
     };
+
+    #[test]
+    fn packed_health_columns_match_rust_fields() -> serde_json::Result<()> {
+        use serde_json::{json, Value};
+
+        // Give every column a distinct value, then check by name after positional decode.
+        for sparse in [false, true] {
+            let mut expected = serde_json::Map::new();
+            let mut data = Vec::new();
+            for name in ROUTE_HEALTH_COLUMNS.split(',').map(str::trim) {
+                let value = match name {
+                    "enabled" => json!(1),
+                    "operator_count" => json!(17),
+                    "projection_state" => json!(if sparse { "unknown" } else { "current" }),
+                    "observed_provider" | "policy_sha256" if sparse => Value::Null,
+                    _ if sparse && name.starts_with("last_") => Value::Null,
+                    "last_reply_provider_message_id" => json!("id\"\\二"),
+                    _ => json!(name),
+                };
+                expected.insert(name.to_owned(), value.clone());
+                data.push(value);
+            }
+            let packed = PackedRouteHealthRow {
+                data: serde_json::to_string(&data)?,
+                last_inbound_provider_message_ids_json: "[]".to_owned(),
+                projection_json: None,
+            };
+            assert_eq!(
+                serde_json::to_value(packed.decode()?)?,
+                Value::Object(expected)
+            );
+        }
+        Ok(())
+    }
 
     fn example_thread_row() -> ThreadRow {
         ThreadRow {
