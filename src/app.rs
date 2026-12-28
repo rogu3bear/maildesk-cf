@@ -308,9 +308,14 @@ fn DeskPage() -> impl IntoView {
                 Some(Err(error)) => view! {
                     <DeskFailure message=user_facing_server_error(error.to_string()) refresh=refresh/>
                 }.into_any(),
-                Some(Ok(data)) => view! {
-                    <DeskLoaded data=data refresh=refresh route_page=route_page/>
-                }.into_any(),
+                Some(Ok(data)) => {
+                    // Track here, before the untracked components, so page changes and
+                    // refreshed snapshots both rebuild the same positional row list.
+                    route_page.track();
+                    view! {
+                        <DeskLoaded data=data refresh=refresh route_page=route_page/>
+                    }.into_any()
+                }
             }}
         </Suspense>
     }
@@ -536,13 +541,14 @@ fn RoutingHealthDashboard(
         .sum();
     let route_count: usize = routes.iter().map(|run| run.addresses.len()).sum();
     let pages = route_count.div_ceil(ROUTES_PER_PAGE);
-    // Clamp only on a successful snapshot, without subscribing the dashboard to page changes.
-    if pages <= 1 {
-        route_page.set(1);
-    } else if route_page.get_untracked() > pages {
-        route_page.set(pages);
+    // Only a successful snapshot can clamp the selection.
+    let selected = route_page.get_untracked();
+    let page = if pages <= 1 { 1 } else { selected.min(pages) };
+    if page != selected {
+        route_page.set(page);
     }
-    let visible = move || route_range(route_page.get(), route_count);
+    let visible = route_range(page, route_count);
+    let first = visible.start + 1;
 
     view! {
         <div class="desk-page">
@@ -596,7 +602,7 @@ fn RoutingHealthDashboard(
                                             <select aria-controls="proof" prop:value=move || route_page.get().to_string()
                                                 on:change=move |event| {
                                                     if let Ok(page) = event_target_value(&event).parse::<usize>() {
-                                                        if page <= pages {
+                                                        if page <= pages && page != route_page.get_untracked() {
                                                             route_page.set(page);
                                                         }
                                                     }
@@ -610,14 +616,11 @@ fn RoutingHealthDashboard(
                                         <button class="button button--quiet" type="button" aria-controls="proof"
                                             disabled=move || { route_page.get() == ALL_ROUTES || route_page.get() >= pages }
                                             on:click=move |_| route_page.update(|page| { if (1..pages).contains(page) { *page += 1; } })>"Next"</button>
-                                        <span role="status">{move || {
-                                            let range = visible();
-                                            format!("Routes {}–{} of {route_count}", range.start + 1, range.end)
-                                        }}</span>
+                                        <span role="status">{format!("Routes {first}–{} of {route_count}", visible.end)}</span>
                                     </nav>
                                 })}
-                                <ol class="thread-list" id="proof" start=move || visible().start + 1>
-                                    {move || route_rows(&routes, visible()).map(|(address, route)| {
+                                <ol class="thread-list" id="proof" start=first>
+                                    {route_rows(&routes, visible).map(|(address, route)| {
                                         let needs_attention = route_needs_attention(route);
                                         let observed = route.observed_provider.clone().unwrap_or_else(|| "unobserved".to_string());
                                         let inbound_provider = proof_timestamp(route.last_inbound_provider_accepted_at.as_deref());
@@ -1105,10 +1108,10 @@ mod routing_health_tests {
     fn route_pages_render_in_snapshot_order_and_keep_selection_on_refresh(
     ) -> Result<(), serde_json::Error> {
         let template = fixture("current", "current")?;
-        let render = |count: usize, page: usize| {
-            Owner::new().with(|| {
-                provide_context(RequestUrl::new("http://example.com/desk"));
-                let selected = RwSignal::new(page);
+        Owner::new().with(|| {
+            provide_context(RequestUrl::new("http://example.com/desk"));
+            let selected = RwSignal::new(1_usize);
+            let render = |count: usize| {
                 let routes = (0..count)
                     .rev()
                     .map(|index| RouteHealthSummary {
@@ -1116,38 +1119,36 @@ mod routing_health_tests {
                         ..template.clone()
                     })
                     .collect::<Vec<_>>();
-                let html = view! {
+                view! {
                     <Router>
                         <RoutingHealthDashboard operator="authorized-operator".to_string() preview=true
                             routes=RouteRun::group(routes) refresh=RwSignal::new(0) route_page=selected/>
                     </Router>
                 }
-                .to_html();
-                (html, selected.get_untracked())
-            })
-        };
-        let (first, _) = render(51, 1);
-        assert!(first.contains("Routes 1–50 of 51"));
-        assert_eq!(first.matches("route-health-copy").count(), 50);
-        assert!(first.contains("route-50@example.com"));
-        assert!(first.find("route-50@example.com") < first.find("route-1@example.com"));
-        assert!(!first.contains("route-0@example.com"));
-        let (last, selected) = render(51, 2);
-        assert_eq!(selected, 2);
-        assert!(last.contains("Current observations</span><b>51</b>"));
-        assert!(last.contains("route-0@example.com"));
-        assert_eq!(last.matches("route-health-copy").count(), 1);
-        assert_eq!(render(51, 3).1, 2);
-        let (small, selected) = render(50, 2);
-        assert_eq!(selected, 1);
-        assert!(!small.contains("Route pages"));
-        assert_eq!(
-            render(51, ALL_ROUTES)
-                .0
-                .matches("route-health-copy")
-                .count(),
-            51
-        );
+                .to_html()
+            };
+            let first = render(51);
+            assert!(first.contains("Routes 1–50 of 51"));
+            assert_eq!(first.matches("route-health-copy").count(), 50);
+            assert!(first.contains("route-50@example.com"));
+            assert!(first.find("route-50@example.com") < first.find("route-1@example.com"));
+            assert!(!first.contains("route-0@example.com"));
+            selected.set(3);
+            assert!(render(101).contains("Routes 101–101 of 101"));
+            let last = render(51);
+            assert_eq!(selected.get_untracked(), 2);
+            assert!(last.contains("Current observations</span><b>51</b>"));
+            assert!(last.contains("route-0@example.com"));
+            assert_eq!(last.matches("route-health-copy").count(), 1);
+            assert!(render(101).contains("Routes 51–100 of 101"));
+            selected.set(ALL_ROUTES);
+            assert_eq!(render(51).matches("route-health-copy").count(), 51);
+            assert_eq!(render(101).matches("route-health-copy").count(), 101);
+            let small = render(50);
+            assert_eq!(selected.get_untracked(), 1);
+            assert!(!small.contains("Route pages"));
+            assert!(render(51).contains("Routes 1–50 of 51"));
+        });
         Ok(())
     }
 
