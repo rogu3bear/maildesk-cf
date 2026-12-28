@@ -102,10 +102,10 @@ codegen-units = 1
 lto = true
 strip = true
 
-# Keep browser workspace code at "s" and optimize dependencies for minimum size.
+# Optimize browser workspace code for minimum size and keep dependencies at "s".
 [profile.wasm-release]
 inherits = "release"
-opt-level = "s"
+opt-level = "z"
 
 [profile.wasm-release.package."*"]
-opt-level = "z"
+opt-level = "s"
